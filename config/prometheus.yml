@@ -8,9 +8,10 @@ scrape_configs:
     static_configs:
       - targets: ['localhost:9090']
 
-  # flowgate-service runs on the host (not in this compose network), so we
-  # reach it via Docker Desktop's host-to-container DNS alias.
+  # flowgate-service runs in the same compose network, so it is reached by its
+  # service name. If you run the service on the host via Maven instead, change
+  # the target to 'host.docker.internal:8080'.
   - job_name: 'flowgate-service'
     metrics_path: '/actuator/prometheus'
     static_configs:
-      - targets: ['host.docker.internal:8080']
+      - targets: ['flowgate-service:8080']

@@ -2,15 +2,22 @@ package com.flowgate.library.autoconfigure;
 
 import com.flowgate.core.FailurePolicy;
 import com.flowgate.library.aspect.RateLimitAspect;
+import io.lettuce.core.ClientOptions;
 import io.lettuce.core.RedisClient;
+import io.lettuce.core.RedisURI;
+import io.lettuce.core.SocketOptions;
+import io.lettuce.core.TimeoutOptions;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.EnableAspectJAutoProxy;
+
+import java.time.Duration;
 
 /**
  * Spring Boot auto-configuration for the Flowgate rate limiting library.
@@ -49,6 +56,20 @@ public class FlowgateAutoConfiguration {
      * (defaulting to localhost:6379) so consuming apps configure Redis the
      * same way they would for Spring Data Redis.
      *
+     * <h3>Timeouts: why fail-open needs them</h3>
+     * Lettuce's defaults are a 10s connect timeout and a 60s command timeout, and while
+     * disconnected it queues commands until they time out. With those defaults a Redis
+     * outage made every rate-limit check block for up to 60s before
+     * {@code FailSafeRateLimiter} could fail open, which is an outage in all but name.
+     * So the client here:
+     * <ul>
+     *   <li>gives up on a command after {@code flowgate.redis.command-timeout} (default 500ms),</li>
+     *   <li>gives up on a new connection after {@code flowgate.redis.connect-timeout} (default 1s),</li>
+     *   <li>rejects commands immediately while the connection is down, instead of queueing them.</li>
+     * </ul>
+     * Each of those surfaces as a {@code RedisException}, which the failure policy handles.
+     * Lettuce keeps reconnecting in the background, so checks recover once Redis is back.
+     *
      * <p>{@code @ConditionalOnMissingBean}: if the consuming app already provides
      * a {@code RedisClient} bean, we use that one instead of creating a second
      * connection to Redis.
@@ -57,8 +78,23 @@ public class FlowgateAutoConfiguration {
     @ConditionalOnMissingBean
     public RedisClient flowgateRedisClient(
             @Value("${spring.data.redis.host:localhost}") String host,
-            @Value("${spring.data.redis.port:6379}") int port) {
-        return RedisClient.create("redis://" + host + ":" + port);
+            @Value("${spring.data.redis.port:6379}") int port,
+            @Value("${flowgate.redis.command-timeout:500ms}") String commandTimeout,
+            @Value("${flowgate.redis.connect-timeout:1s}") String connectTimeout) {
+        Duration command = DurationStyle.detectAndParse(commandTimeout);
+        Duration connect = DurationStyle.detectAndParse(connectTimeout);
+
+        RedisClient client = RedisClient.create(RedisURI.builder()
+                .withHost(host)
+                .withPort(port)
+                .withTimeout(command)
+                .build());
+        client.setOptions(ClientOptions.builder()
+                .socketOptions(SocketOptions.builder().connectTimeout(connect).build())
+                .timeoutOptions(TimeoutOptions.enabled(command))
+                .disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS)
+                .build());
+        return client;
     }
 
     /**
