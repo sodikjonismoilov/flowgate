@@ -502,6 +502,12 @@ java -jar service/target/flowgate-service-1.0.0-SNAPSHOT.jar --spring.profiles.a
 
 REST on `:8080`, gRPC on `:9091`.
 
+```bash
+# ...or run the service in Docker next to Redis (multi-stage build, non-root JRE image)
+docker compose up --build
+# add --profile observability for Prometheus + Grafana; Prometheus scrapes flowgate-service:8080
+```
+
 ### 4. Watch it return 429
 
 `POST /v1/completions` is limited to 10/min per API key with a burst capacity of 20, so the

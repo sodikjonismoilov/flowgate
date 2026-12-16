@@ -1,7 +1,8 @@
 version: '3.9'
 
-# Default: only Redis — what you need for local development in Weeks 1-5.
-# Full observability stack: docker-compose --profile observability up
+# Default: Redis + flowgate-service       docker compose up --build
+# Redis only (run the service via Maven):  docker compose up -d redis
+# Plus Prometheus and Grafana:             docker compose --profile observability up --build
 services:
 
   redis:
@@ -19,6 +20,22 @@ services:
       retries: 5
     restart: unless-stopped
 
+  flowgate-service:
+    build: .
+    image: flowgate-service:local
+    container_name: flowgate-service
+    ports:
+      - "8080:8080"                           # REST + /actuator
+      - "9091:9091"                           # gRPC
+    environment:
+      # Inside the compose network Redis is reachable by its service name.
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   # ---- Week 7: Observability stack ----
   # Start alongside Redis with: docker-compose --profile observability up
 
@@ -30,8 +47,7 @@ services:
     volumes:
       - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     depends_on:
-      redis:
-        condition: service_healthy
+      - flowgate-service
     profiles:
       - observability
     restart: unless-stopped

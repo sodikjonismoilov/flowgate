@@ -1,6 +1,7 @@
 package com.flowgate.library.autoconfigure;
 
 import com.flowgate.library.aspect.RateLimitAspect;
+import io.lettuce.core.ClientOptions;
 import io.lettuce.core.RedisClient;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -9,6 +10,8 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -48,6 +51,24 @@ class FlowgateAutoConfigurationTest {
             assertThat(ctx).hasSingleBean(MeterRegistry.class);
             assertThat(ctx.getBean(MeterRegistry.class)).isSameAs(CustomMeterRegistry.REGISTRY);
         });
+    }
+
+    @Test
+    void redisClientFailsFastInsteadOfQueueingWhileDisconnected() {
+        runner.run(ctx -> {
+            RedisClient client = ctx.getBean(RedisClient.class);
+            assertThat(client.getOptions().getDisconnectedBehavior())
+                    .isEqualTo(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS);
+            assertThat(client.getOptions().getSocketOptions().getConnectTimeout())
+                    .isEqualTo(Duration.ofSeconds(1));
+        });
+    }
+
+    @Test
+    void redisTimeoutsAreConfigurable() {
+        runner.withPropertyValues("flowgate.redis.connect-timeout=250ms").run(ctx ->
+                assertThat(ctx.getBean(RedisClient.class).getOptions().getSocketOptions().getConnectTimeout())
+                        .isEqualTo(Duration.ofMillis(250)));
     }
 
     @Test

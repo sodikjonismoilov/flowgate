@@ -1,0 +1,10 @@
+# Keep the build context small: only POMs and src/ are copied into the image.
+**/target/
+.git/
+.github/
+.idea/
+*.iml
+docs/
+loadtest/
+config/
+*.md

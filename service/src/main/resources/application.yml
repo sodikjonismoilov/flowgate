@@ -21,6 +21,14 @@ management:
   endpoint:
     prometheus:
       enabled: true
+  health:
+    redis:
+      # Spring Boot adds a Redis health check because spring-data-redis is on the
+      # classpath. With Redis down it blocks for the 60s default timeout and then
+      # reports the whole service DOWN (503), so a container platform would restart
+      # a service that is deliberately still serving under FAIL_OPEN. Redis outages
+      # are visible instead in the FailSafeRateLimiter WARN logs and in metrics.
+      enabled: false
   metrics:
     tags:
       application: flowgate-service
