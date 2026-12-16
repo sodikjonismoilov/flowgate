@@ -6,6 +6,7 @@ import com.flowgate.core.model.RateLimitResult;
 import com.flowgate.library.exception.RateLimitExceededException;
 import com.flowgate.service.dto.ErrorResponse;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -44,5 +45,18 @@ public class GlobalExceptionHandler {
                 .header("X-RateLimit-Remaining", String.valueOf(result.remaining()))
                 .header("Retry-After", String.valueOf(retryAfterSeconds))
                 .body(body);
+    }
+
+    /**
+     * Invalid input to {@code POST /check} (blank tenant, non-positive limit or window,
+     * missing algorithm). {@code RateLimitCheckService} throws {@link IllegalArgumentException};
+     * without this handler it surfaced as a 500, blaming the server for a caller mistake.
+     * gRPC maps the same exception to {@code INVALID_ARGUMENT} in {@code GrpcRateLimitService}.
+     */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ProblemDetail> handleInvalidRequest(IllegalArgumentException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+        problem.setTitle("invalid_request");
+        return ResponseEntity.badRequest().body(problem);
     }
 }
