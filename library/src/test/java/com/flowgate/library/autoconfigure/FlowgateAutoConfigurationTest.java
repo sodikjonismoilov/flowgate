@@ -1,0 +1,86 @@
+package com.flowgate.library.autoconfigure;
+
+import com.flowgate.library.aspect.RateLimitAspect;
+import io.lettuce.core.RedisClient;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Checks which beans {@link FlowgateAutoConfiguration} registers, and that it backs off
+ * when the consuming application provides its own.
+ *
+ * <p>No Redis needed: {@code RedisClient.create} does not open a connection, and the
+ * limiters (which do) are only built on the first {@code @RateLimit} call.
+ */
+class FlowgateAutoConfigurationTest {
+
+    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(FlowgateAutoConfiguration.class));
+
+    @Test
+    void registersRedisClientAspectAndFallbackMeterRegistry() {
+        runner.run(ctx -> {
+            assertThat(ctx).hasSingleBean(RedisClient.class);
+            assertThat(ctx).hasSingleBean(RateLimitAspect.class);
+            assertThat(ctx).hasSingleBean(MeterRegistry.class);
+            assertThat(ctx.getBean(MeterRegistry.class)).isInstanceOf(SimpleMeterRegistry.class);
+        });
+    }
+
+    @Test
+    void usesTheApplicationsOwnRedisClient() {
+        runner.withUserConfiguration(CustomRedisClient.class).run(ctx -> {
+            assertThat(ctx).hasSingleBean(RedisClient.class);
+            assertThat(ctx.getBean(RedisClient.class)).isSameAs(CustomRedisClient.CLIENT);
+        });
+    }
+
+    @Test
+    void usesTheApplicationsOwnMeterRegistry() {
+        runner.withUserConfiguration(CustomMeterRegistry.class).run(ctx -> {
+            assertThat(ctx).hasSingleBean(MeterRegistry.class);
+            assertThat(ctx.getBean(MeterRegistry.class)).isSameAs(CustomMeterRegistry.REGISTRY);
+        });
+    }
+
+    @Test
+    void rejectsAnUnknownFailurePolicy() {
+        runner.withPropertyValues("flowgate.failure-policy=FAIL_SIDEWAYS")
+                .run(ctx -> assertThat(ctx).hasFailed());
+    }
+
+    @Test
+    void acceptsBothFailurePolicies() {
+        runner.withPropertyValues("flowgate.failure-policy=FAIL_CLOSED")
+                .run(ctx -> assertThat(ctx).hasNotFailed().hasSingleBean(RateLimitAspect.class));
+        runner.withPropertyValues("flowgate.failure-policy=FAIL_OPEN")
+                .run(ctx -> assertThat(ctx).hasNotFailed().hasSingleBean(RateLimitAspect.class));
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class CustomRedisClient {
+        static final RedisClient CLIENT = RedisClient.create("redis://example.invalid:6379");
+
+        @Bean
+        RedisClient myRedisClient() {
+            return CLIENT;
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class CustomMeterRegistry {
+        static final MeterRegistry REGISTRY = new SimpleMeterRegistry();
+
+        @Bean
+        MeterRegistry myMeterRegistry() {
+            return REGISTRY;
+        }
+    }
+}
