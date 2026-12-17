@@ -30,7 +30,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(RateLimitExceededException.class)
     public ResponseEntity<ErrorResponse> handleRateLimitExceeded(RateLimitExceededException ex) {
         RateLimitResult result = ex.getResult();
-        long retryAfterSeconds = result.retryAfter().toSeconds();
+        long retryAfterSeconds = result.retryAfterSeconds();
 
         ErrorResponse body = new ErrorResponse(
                 "rate_limit_exceeded",

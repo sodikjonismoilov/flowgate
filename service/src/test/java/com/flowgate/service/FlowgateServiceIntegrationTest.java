@@ -181,6 +181,23 @@ class FlowgateServiceIntegrationTest {
         }
 
         @Test
+        void newLimitsDoNotOpenNewRedisConnections() throws Exception {
+            String tenant = unique("tenant");
+            check(request(tenant, "user:1", 1));
+            long before = redisConnections();
+
+            for (int limit = 2; limit <= 30; limit++) {
+                check(request(tenant, "user:1", limit));
+            }
+
+            assertThat(redisConnections()).isEqualTo(before);
+        }
+
+        private long redisConnections() throws Exception {
+            return redis.execInContainer("redis-cli", "client", "list").getStdout().lines().count();
+        }
+
+        @Test
         void unknownAlgorithmIsA400() {
             ResponseEntity<Map> response = check(Map.of("tenantId", "t", "key", "k",
                     "algorithm", "FIXED_WINDOW", "limit", 5, "windowMillis", 60_000));

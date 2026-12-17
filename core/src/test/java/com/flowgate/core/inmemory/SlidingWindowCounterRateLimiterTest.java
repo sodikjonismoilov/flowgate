@@ -5,6 +5,7 @@ import com.flowgate.core.RateLimiterConfig;
 import com.flowgate.core.model.RateLimitResult;
 import org.junit.jupiter.api.Test;
 
+import java.util.Random;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,5 +56,38 @@ class SlidingWindowCounterRateLimiterTest {
 
         assertThat(result.allowed()).isTrue();
         assertThat(result.remaining()).isEqualTo(4);
+    }
+
+    /** Random histories: waiting retryAfter must be enough, and not noticeably too long. */
+    @Test
+    void retryAfterIsWhenTheRequestWouldBeAllowed() {
+        Random random = new Random(42);
+        int rejections = 0;
+        for (int round = 0; round < 5_000; round++) {
+            long[] fakeTime = {0L};
+            int limit = 1 + random.nextInt(50);
+            var config = RateLimiterConfig.slidingWindow(
+                    Algorithm.SLIDING_WINDOW_COUNTER, limit, Duration.ofMinutes(1));
+            var limiter = new SlidingWindowCounterRateLimiter(config, () -> fakeTime[0]);
+            int tokens = 1 + random.nextInt(limit);
+
+            for (int i = 0; i < 100; i++) {
+                fakeTime[0] += random.nextLong(Duration.ofSeconds(3).toNanos());
+                RateLimitResult result = limiter.tryAcquire("k", tokens);
+                if (result.allowed()) {
+                    continue;
+                }
+                rejections++;
+                long wait = result.retryAfter().toNanos();
+                long early = Math.max(0, wait - Duration.ofMillis(2).toNanos());
+                fakeTime[0] += early;
+                assertThat(limiter.tryAcquire("k", tokens).allowed()).as("2ms early").isFalse();
+                fakeTime[0] += wait - early;
+                assertThat(limiter.tryAcquire("k", tokens).allowed())
+                        .as("round %d, after waiting %s", round, result.retryAfter()).isTrue();
+                break;
+            }
+        }
+        assertThat(rejections).isGreaterThan(1_000);
     }
 }

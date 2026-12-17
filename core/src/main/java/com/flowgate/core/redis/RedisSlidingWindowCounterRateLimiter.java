@@ -73,6 +73,13 @@ public class RedisSlidingWindowCounterRateLimiter implements RateLimiter {
             local prev_count = tonumber(state[2]) or 0
             local window_start = tonumber(state[3]) or now
             
+            -- Ms into a window until `count` requests from the window before it have
+            -- faded to at most `room`, i.e. floor(count * (1 - t / window_ms)) <= room.
+            local function fade_ms(count, room)
+                if count <= room then return 0 end
+                return math.floor(window_ms * (count - room - 1) / count) + 1
+            end
+
             -- Slide the window if one or more full windows have elapsed. 
             if now - window_start >= window_ms then
                 local windows_passed = math.floor((now - window_start) / window_ms)
@@ -91,15 +98,24 @@ public class RedisSlidingWindowCounterRateLimiter implements RateLimiter {
             local estimated        = curr_count + weighted_prev
             
             if estimated + requested > limit then 
-                local ms_until_reset = math.max(0, window_ms - (now - window_start))
-                return {0, math.max(0, limit - estimated), ms_until_reset}
+                local elapsed = now - window_start
+                local room    = limit - requested - curr_count
+                local retry_ms
+                if room >= 0 then
+                    -- Enough of the previous window fades before this one ends.
+                    retry_ms = fade_ms(prev_count, room) - elapsed
+                else
+                    -- This window alone is too full. It still counts after the boundary,
+                    -- as the previous window, so wait for it to fade too.
+                    retry_ms = (window_ms - elapsed) + fade_ms(curr_count, math.max(0, limit - requested))
+                end
+                return {0, math.max(0, limit - estimated), math.max(1, retry_ms)}
             end
             
             -- Admit: increment current window count and persist.
             curr_count = curr_count + requested
             local new_estimated  = curr_count + math.floor(prev_count * (1.0 - elapsed_fraction))
             local remaining      = math.max(0, limit - new_estimated)
-            local ms_until_reset = math.max(0, window_ms - (now - window_start))
 
             redis.call('HMSET', key,
                     'curr_count',   tostring(curr_count),
@@ -121,8 +137,20 @@ public class RedisSlidingWindowCounterRateLimiter implements RateLimiter {
     }
 
     public RedisSlidingWindowCounterRateLimiter(RateLimiterConfig config, RedisClient redisClient, MillisClock clock) {
+        this(config, redisClient.connect(), clock);
+    }
+
+    /**
+     * Uses a connection the caller owns. Lettuce connections are thread-safe, so any
+     * number of limiters can share one.
+     */
+    public RedisSlidingWindowCounterRateLimiter(RateLimiterConfig config, StatefulRedisConnection<String, String> connection) {
+        this(config, connection, System::currentTimeMillis);
+    }
+
+    private RedisSlidingWindowCounterRateLimiter(
+            RateLimiterConfig config, StatefulRedisConnection<String, String> connection, MillisClock clock) {
         this.config = config;
-        StatefulRedisConnection<String, String> connection = redisClient.connect();
         this.redis = connection.sync();
         this.clock = clock;
     }
@@ -135,7 +163,7 @@ public class RedisSlidingWindowCounterRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
-        String redisKey = "flowgate:sliding_window_counter:" + key;
+        String redisKey = RedisKeys.stateKey("sliding_window_counter", config, key);
         long now = clock.millis();
 
         @SuppressWarnings("unchecked")

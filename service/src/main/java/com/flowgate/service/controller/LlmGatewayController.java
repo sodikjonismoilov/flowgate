@@ -25,7 +25,8 @@ import org.springframework.web.bind.annotation.RestController;
  * against this method's arguments. {@code #apiKey} matches the {@code apiKey}
  * parameter name below (populated from the {@code X-API-Key} header), so each
  * distinct API key produces a distinct Redis key — e.g.
- * {@code flowgate:token_bucket:acme-corp-key} vs {@code flowgate:token_bucket:widgetco-key}.
+ * {@code flowgate:token_bucket:10:20:60000:acme-corp-key} vs
+ * {@code flowgate:token_bucket:10:20:60000:widgetco-key}.
  *
  * <h3>No real LLM backend</h3>
  * This is a rate-limiting demo, not an LLM integration. {@code complete()} returns

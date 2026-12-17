@@ -163,4 +163,31 @@ class RedisSlidingWindowCounterRateLimiterTest {
         assertThat(third.allowed()).isTrue();
         assertThat(third.remaining()).isEqualTo(0);
     }
+
+    @Test
+    void retryAfterIsWhenTheRequestWouldBeAllowed() {
+        RateLimiterConfig config = RateLimiterConfig.slidingWindow(
+                Algorithm.SLIDING_WINDOW_COUNTER, 10, Duration.ofMinutes(1));
+        RedisSlidingWindowCounterRateLimiter limiter =
+                new RedisSlidingWindowCounterRateLimiter(config, redisClient, clock);
+
+        // Each case: ms between requests. 0 fills the window at once, so the wait runs into
+        // the next one; the others reach the limit with a previous window still fading.
+        for (long gap : new long[]{0, 3_000, 4_000, 5_000, 5_700}) {
+            fakeNow.set(0L);
+            String key = "test:retry:" + gap + ":" + System.nanoTime();
+            RateLimitResult result;
+            int sent = 0;
+            while ((result = limiter.tryAcquire(key)).allowed()) {
+                assertThat(++sent).as("gap %d never hit the limit", gap).isLessThan(200);
+                fakeNow.addAndGet(gap);
+            }
+
+            long wait = result.retryAfter().toMillis();
+            fakeNow.addAndGet(wait - 1);
+            assertThat(limiter.tryAcquire(key).allowed()).as("gap %d, 1ms early", gap).isFalse();
+            fakeNow.addAndGet(1);
+            assertThat(limiter.tryAcquire(key).allowed()).as("gap %d, after %dms", gap, wait).isTrue();
+        }
+    }
 }

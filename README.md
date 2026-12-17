@@ -223,7 +223,7 @@ The bug was in **when the delegate gets constructed.** The obvious signature is:
 public FailSafeRateLimiter(RateLimiterConfig config, RateLimiter delegate, FailurePolicy policy)
 ```
 
-The Redis-backed limiters **open their connection in their constructor**. So with an eager
+The Redis-backed limiters **can open their connection in their constructor**. So with an eager
 delegate, `new RedisTokenBucketRateLimiter(config, redisClient)` is evaluated *at the call site*,
 before `FailSafeRateLimiter` exists to catch anything. If Redis is down at that moment, the
 constructor throws, the exception propagates past the decorator entirely, and the failure policy
@@ -234,38 +234,28 @@ The fix is to take a `Supplier<RateLimiter>` and build the delegate lazily, **in
 try/catch as the call**:
 
 ```java
-private final Supplier<RateLimiter> delegateSupplier;
-private volatile RateLimiter delegate;
+private final Supplier<RateLimiter> delegate;   // new SingleFlight<>(delegateSupplier)
 
 @Override
 public RateLimitResult tryAcquire(String key, int tokens) {
     try {
-        return delegate().tryAcquire(key, tokens);   // construction happens in here
+        return delegate.get().tryAcquire(key, tokens);   // construction happens in here
     } catch (RedisException e) {
-        log.warn("Rate limiter backend unreachable for key={}, applying {} policy", key, policy, e);
+        log.warn("Rate limiter backend unreachable for key={}, applying {} policy: {}", key, policy, e.getMessage());
         return switch (policy) {
             case FAIL_OPEN   -> RateLimitResult.allowed(config.limit(), config.limit(), ...);
             case FAIL_CLOSED -> RateLimitResult.rejected(config.limit(), ..., Duration.ofSeconds(1));
         };
     }
 }
-
-private RateLimiter delegate() {          // double-checked locking, volatile field
-    RateLimiter d = delegate;
-    if (d == null) {
-        synchronized (this) {
-            d = delegate;
-            if (d == null) { d = delegateSupplier.get(); delegate = d; }
-        }
-    }
-    return d;
-}
 ```
 
 Now a connection failure at construction time is a `RedisException` thrown *inside* the
 try block, so it becomes a fail-open/fail-closed decision like every other Redis failure.
-The field is `volatile` with double-checked locking so concurrent first-callers can't
-each build their own connection.
+[`SingleFlight`](core/src/main/java/com/flowgate/core/SingleFlight.java) lets concurrent
+first callers share one attempt and its outcome. A plain lock would also prevent duplicate
+connections, but callers would queue: with Redis unreachable and a 1s connect timeout, the
+eighth of eight concurrent requests would wait 8s.
 
 The general lesson: **a decorator that handles failures from an object it did not construct
 has a hole exactly the size of that object's constructor.** Both call sites —
@@ -551,8 +541,9 @@ let you get wrong.
 | Clock source | **Passed into the Lua script** | Keeps scripts deterministic (replication-safe) and lets tests drive time explicitly. |
 | Key lifetime | **`PEXPIRE` = 2× window on every write** | Rate limit keys are unbounded cardinality; without TTL, Redis memory grows with every caller ever seen. |
 | Failure policy | **`FAIL_OPEN` by default**, configurable | A rate limiter outage shouldn't become a total outage. Flip to `FAIL_CLOSED` when the protected resource is costlier than the traffic. |
-| Delegate construction | **Lazy `Supplier`** | Redis limiters connect in their constructor; eager construction bypasses the failure policy entirely. See the callout above. |
-| Limiter caching | **`ConcurrentHashMap` keyed on `algorithm:limit:window`** | One limiter instance (and one Lua script cache entry) per distinct annotation config, not per request. |
+| Delegate construction | **Lazy `Supplier`** | The first use opens the Redis connection; eager construction bypasses the failure policy entirely. See the callout above. |
+| Redis connections | **One shared by all limiters** in `@RateLimit`, one in `RateLimitCheckService` | Lettuce connections are thread-safe. `/check` callers choose the limit and window, so a connection per config would let them exhaust Redis. |
+| Redis key | **`flowgate:<algorithm>:<limit>:<burst>:<windowMs>:<key>`** | Limiters with different configs never share state, even for the same caller key. Changing a limit starts a fresh quota. |
 | Transport | **gRPC primary, REST fallback** | gRPC for the sub-millisecond internal hot path; REST so nothing is locked out. Both funnel into one `RateLimitCheckService` so they cannot diverge. |
 | Log format | **JSON via `logstash-logback-encoder`**, profile-gated | MDC becomes queryable fields. Plain text locally, JSON in containers. |
 

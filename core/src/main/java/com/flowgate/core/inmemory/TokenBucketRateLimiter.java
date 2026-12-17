@@ -11,7 +11,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public class TokenBucketRateLimiter implements RateLimiter {
 
-    private record BucketState(long tokens, long lastRefillNanos) {}
+    /** Absorbs double rounding, so 0.9999999999 of a token counts as one. */
+    private static final double EPSILON = 1e-9;
+
+    // Fractional on purpose: rounding down here would discard part of the refill on
+    // every allowed request, and steady traffic would get far less than its limit.
+    private record BucketState(double tokens, long lastRefillNanos) {}
 
     private final RateLimiterConfig config;
     private final ConcurrentHashMap<String, AtomicReference<BucketState>> buckets;
@@ -49,12 +54,12 @@ public class TokenBucketRateLimiter implements RateLimiter {
             BucketState current = ref.get();
 
             // Calculate how many tokens to add based on time passed
-            long elapsedNanos = clock.nanoTime() - current.lastRefillNanos();
-            long tokensToAdd = (long) (elapsedNanos * refillTokensPerNano);
+            long now = clock.nanoTime();
+            double tokensToAdd = (now - current.lastRefillNanos()) * refillTokensPerNano;
 
-            long newTokens = Math.min(config.burstCapacity(), current.tokens() + tokensToAdd);
+            double newTokens = Math.min(config.burstCapacity(), current.tokens() + tokensToAdd);
 
-            if (newTokens < tokens) {
+            if (newTokens + EPSILON < tokens) {
                 // Not enough tokens, reject the request
                 return RateLimitResult.rejected(
                         config.limit(),                        // limit
@@ -64,12 +69,12 @@ public class TokenBucketRateLimiter implements RateLimiter {
             }
 
             // Try to update the bucket state atomically
-            BucketState newState = new BucketState(newTokens - tokens, clock.nanoTime());
+            BucketState newState = new BucketState(Math.max(0, newTokens - tokens), now);
             if (ref.compareAndSet(current, newState)) {
                 // success
                 return RateLimitResult.allowed(
                         config.limit(),
-                        newState.tokens(),
+                        (long) (newState.tokens() + EPSILON),
                         Instant.now().plus(config.window())
                 );
             }

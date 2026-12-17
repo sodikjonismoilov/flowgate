@@ -1,6 +1,8 @@
 package com.flowgate.benchmark;
 
 import com.flowgate.core.RateLimiter;
+import com.flowgate.core.RateLimiterConfig;
+import com.flowgate.core.redis.RedisKeys;
 import com.flowgate.core.redis.RedisLeakyBucketRateLimiter;
 import com.flowgate.core.redis.RedisSlidingWindowCounterRateLimiter;
 import com.flowgate.core.redis.RedisSlidingWindowLogRateLimiter;
@@ -15,6 +17,9 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Holds the four Redis-backed limiters, the Lettuce client, and the rotating key pool.
@@ -42,13 +47,13 @@ public class RedisLimiterState {
     private static final String HOST = System.getProperty("flowgate.bench.redis.host", "localhost");
     private static final int PORT = Integer.getInteger("flowgate.bench.redis.port", 6379);
 
-    /** Key prefixes the core limiters write under — used to clean up after the run. */
-    private static final String[] PREFIXES = {
-            "flowgate:token_bucket:",
-            "flowgate:leaky_bucket:",
-            "flowgate:sliding_window_log:",
-            "flowgate:sliding_window_counter:"
-    };
+    /** Algorithm names and configs the limiters write keys under — used to clean up after the run. */
+    private static final Map<String, RateLimiterConfig> CONFIGS = Map.of(
+            "token_bucket", BenchmarkConfigs.tokenBucket(),
+            "leaky_bucket", BenchmarkConfigs.leakyBucket(),
+            "sliding_window_log", BenchmarkConfigs.slidingWindowLog(),
+            "sliding_window_counter", BenchmarkConfigs.slidingWindowCounter()
+    );
 
     public RateLimiter tokenBucket;
     public RateLimiter leakyBucket;
@@ -132,15 +137,14 @@ public class RedisLimiterState {
         if (probe == null || keys == null) {
             return;
         }
-        String[] doomed = new String[PREFIXES.length * (keys.length + 1)];
-        int i = 0;
-        for (String prefix : PREFIXES) {
+        List<String> doomed = new ArrayList<>();
+        CONFIGS.forEach((algorithm, config) -> {
             for (String key : keys) {
-                doomed[i++] = prefix + key;
+                doomed.add(RedisKeys.stateKey(algorithm, config, key));
             }
-            doomed[i++] = prefix + "bench:redis:warmup";
-        }
-        probe.sync().del(doomed);
+            doomed.add(RedisKeys.stateKey(algorithm, config, "bench:redis:warmup"));
+        });
+        probe.sync().del(doomed.toArray(String[]::new));
     }
 
     /** Next key in the rotation. See {@link InMemoryLimiterState#nextKey()} for why this is unsynchronised. */

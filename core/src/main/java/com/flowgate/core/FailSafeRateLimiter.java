@@ -27,19 +27,19 @@ import java.util.function.Supplier;
  * (before this class exists to catch anything) a connection failure at
  * construction time would bypass the failure policy entirely and surface as an
  * unhandled exception instead of a fail-open/fail-closed decision.
+ * {@link SingleFlight} keeps concurrent first callers from queueing up to connect.
  */
 public class FailSafeRateLimiter implements RateLimiter {
 
     private static final Logger log = LoggerFactory.getLogger(FailSafeRateLimiter.class);
 
     private final RateLimiterConfig config;
-    private final Supplier<RateLimiter> delegateSupplier;
+    private final Supplier<RateLimiter> delegate;
     private final FailurePolicy policy;
-    private volatile RateLimiter delegate;
 
     public FailSafeRateLimiter(RateLimiterConfig config, Supplier<RateLimiter> delegateSupplier, FailurePolicy policy) {
         this.config = config;
-        this.delegateSupplier = delegateSupplier;
+        this.delegate = new SingleFlight<>(delegateSupplier);
         this.policy = policy;
     }
 
@@ -51,7 +51,7 @@ public class FailSafeRateLimiter implements RateLimiter {
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
         try {
-            return delegate().tryAcquire(key, tokens);
+            return delegate.get().tryAcquire(key, tokens);
         } catch (RedisException e) {
             // One line per failure, not a 40-line stack trace: during an outage this
             // runs on every request. The trace is still there at DEBUG.
@@ -65,20 +65,6 @@ public class FailSafeRateLimiter implements RateLimiter {
                         config.limit(), Instant.now().plus(config.window()), Duration.ofSeconds(1));
             };
         }
-    }
-
-    private RateLimiter delegate() {
-        RateLimiter d = delegate;
-        if (d == null) {
-            synchronized (this) {
-                d = delegate;
-                if (d == null) {
-                    d = delegateSupplier.get();
-                    delegate = d;
-                }
-            }
-        }
-        return d;
     }
 
     @Override

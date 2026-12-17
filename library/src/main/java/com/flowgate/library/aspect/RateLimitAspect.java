@@ -11,6 +11,7 @@ import com.flowgate.core.redis.RedisTokenBucketRateLimiter;
 import com.flowgate.library.annotation.RateLimit;
 import com.flowgate.library.exception.RateLimitExceededException;
 import io.lettuce.core.RedisClient;
+import io.lettuce.core.api.StatefulRedisConnection;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
@@ -25,6 +26,7 @@ import org.springframework.expression.spel.standard.SpelExpressionParser;
 
 import com.flowgate.core.FailSafeRateLimiter;
 import com.flowgate.core.FailurePolicy;
+import com.flowgate.core.SingleFlight;
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
@@ -68,7 +70,8 @@ public class RateLimitAspect {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimitAspect.class);
 
-    private final RedisClient redisClient;
+    /** One connection for every limiter. Opened on first use, so a Redis outage can't stop startup. */
+    private final Supplier<StatefulRedisConnection<String, String>> connection;
     private final FailurePolicy failurePolicy;
     private final MeterRegistry meterRegistry;
 
@@ -83,7 +86,7 @@ public class RateLimitAspect {
     private final DefaultParameterNameDiscoverer paramDiscoverer = new DefaultParameterNameDiscoverer();
 
     public RateLimitAspect(RedisClient redisClient, FailurePolicy failurePolicy, MeterRegistry meterRegistry ) {
-        this.redisClient = redisClient;
+        this.connection = new SingleFlight<>(redisClient::connect);
         this.failurePolicy = failurePolicy;
         this.meterRegistry = meterRegistry;
     }
@@ -173,10 +176,10 @@ public class RateLimitAspect {
         };
 
         Supplier<RateLimiter> delegateSupplier = () -> switch (algorithm) {
-            case TOKEN_BUCKET         -> new RedisTokenBucketRateLimiter(config, redisClient);
-            case LEAKY_BUCKET         -> new RedisLeakyBucketRateLimiter(config, redisClient);
-            case SLIDING_WINDOW_LOG   -> new RedisSlidingWindowLogRateLimiter(config, redisClient);
-            case SLIDING_WINDOW_COUNTER -> new RedisSlidingWindowCounterRateLimiter(config, redisClient);
+            case TOKEN_BUCKET         -> new RedisTokenBucketRateLimiter(config, connection.get());
+            case LEAKY_BUCKET         -> new RedisLeakyBucketRateLimiter(config, connection.get());
+            case SLIDING_WINDOW_LOG   -> new RedisSlidingWindowLogRateLimiter(config, connection.get());
+            case SLIDING_WINDOW_COUNTER -> new RedisSlidingWindowCounterRateLimiter(config, connection.get());
         };
 
         return new FailSafeRateLimiter(config, delegateSupplier, failurePolicy);

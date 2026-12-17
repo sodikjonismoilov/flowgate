@@ -14,13 +14,13 @@ import java.time.Instant;
  *         <li>{@code X-RateLimit-Limit}: {@link #limit()}</li>
  *         <li>{@code X-RateLimit-Remaining}: {@link #remaining()}</li>
  *         <li>{@code X-RateLimit-Reset}: {@link #resetAt()} (as epoch seconds)</li>
- *         <li>{@code Retry-After}: {@link #retryAfter()} (only on 429 responses)</li>
+ *         <li>{@code Retry-After}: {@link #retryAfterSeconds()} (only on 429 responses)</li>
  *       </ul>
  *   </li>
  * </ol>
  *
- * <p>We use a Java {@code record} here because the result is purely data —
- * no behavior, no mutable state. Records give us equals/hashCode/toString for free.
+ * <p>We use a Java {@code record} here because the result is purely data,
+ * with no mutable state. Records give us equals/hashCode/toString for free.
  */
 public record RateLimitResult(
         boolean  allowed,     // true = request should proceed; false = reject with 429
@@ -44,5 +44,13 @@ public record RateLimitResult(
      */
     public static RateLimitResult rejected(long limit, Instant resetAt, Duration retryAfter) {
         return new RateLimitResult(false, limit, 0, resetAt, retryAfter);
+    }
+
+    /**
+     * {@link #retryAfter()} in whole seconds, for the {@code Retry-After} header.
+     * Rounds up: rounding 5.9s down to 5 would tell the client to retry too early.
+     */
+    public long retryAfterSeconds() {
+        return retryAfter.plusNanos(999_999_999).toSeconds();
     }
 }

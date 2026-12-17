@@ -64,4 +64,21 @@ import java.time.Duration;
 
     }
 
+    /** Requests arrive faster than one whole token refills, so fractions must add up. */
+    @Test
+    void steadyTrafficGetsItsFullLimit() {
+        long[] fakeTime = {0L};
+        var limiter = new TokenBucketRateLimiter(RateLimiterConfig.tokenBucket(60, Duration.ofMinutes(1), 60), () -> fakeTime[0]);
+
+        int allowed = 0;
+        for (int i = 0; i < 700; i++) {
+            if (limiter.tryAcquire("user:1").allowed()) {
+                allowed++;
+            }
+            fakeTime[0] += Duration.ofMillis(900).toNanos();
+        }
+
+        // Limit is one per second. The last request is at 699 x 0.9s = 629.1s: 60 burst + 629.
+        assertThat(allowed).isEqualTo(689);
+    }
 }

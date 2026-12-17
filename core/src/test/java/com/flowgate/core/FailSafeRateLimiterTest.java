@@ -159,4 +159,37 @@ class FailSafeRateLimiterTest {
             @Override public RateLimiterConfig config() { return CONFIG; }
         };
     }
+
+    @Test
+    void concurrentCallersShareOneFailedAttemptInsteadOfQueueing() throws Exception {
+        var limiter = new FailSafeRateLimiter(CONFIG, () -> {
+            sleep(500);   // a connect timeout
+            throw REDIS_DOWN;
+        }, FailurePolicy.FAIL_OPEN);
+
+        int threads = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            long start = System.nanoTime();
+            List<Future<RateLimitResult>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> limiter.tryAcquire("k")));
+            }
+            for (Future<RateLimitResult> f : futures) {
+                assertThat(f.get(10, TimeUnit.SECONDS).allowed()).isTrue();
+            }
+            // Queued behind a lock this takes 8 x 500ms = 4s.
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(2));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
 }

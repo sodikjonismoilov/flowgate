@@ -77,10 +77,11 @@ public class SlidingWindowCounterRateLimiter implements RateLimiter {
 
             if (estimatedCount + tokens > limit) {
                 long nanosUntilReset = Math.max(0, windowNanos - (now - currentState.windowStart));
-                Duration retryAfter = Duration.ofNanos(nanosUntilReset);
+                Duration retryAfter = retryAfter(
+                        currentState, now - currentState.windowStart, windowNanos, tokens);
                 result.set(RateLimitResult.rejected(
                         limit,
-                        Instant.now().plus(retryAfter),
+                        Instant.now().plusNanos(nanosUntilReset),
                         retryAfter
                 ));
                 return currentState;
@@ -101,4 +102,23 @@ public class SlidingWindowCounterRateLimiter implements RateLimiter {
         return result.get();
     }
 
+    /**
+     * How long until {@code tokens} would fit, assuming no other traffic. Waiting for the
+     * window to end is not enough: its requests still count afterwards, as the previous
+     * window, until enough of them have faded.
+     */
+    private Duration retryAfter(WindowState state, long elapsedNanos, long windowNanos, int tokens) {
+        long room = (long) config.limit() - tokens - state.currentCount;
+        double nanos = room >= 0
+                ? fadeNanos(state.previousCount, room, windowNanos) - elapsedNanos
+                : (windowNanos - elapsedNanos)
+                        + fadeNanos(state.currentCount, Math.max(0, config.limit() - tokens), windowNanos);
+        // Round up to the next millisecond: the estimate must drop strictly past the threshold.
+        return Duration.ofMillis((long) (Math.max(0, nanos) / 1_000_000) + 1);
+    }
+
+    /** Time into a window at which {@code floor(count * (1 - t / window))} drops to {@code room}. */
+    private static double fadeNanos(long count, long room, long windowNanos) {
+        return count <= room ? 0 : (double) windowNanos * (count - room - 1) / count;
+    }
 }

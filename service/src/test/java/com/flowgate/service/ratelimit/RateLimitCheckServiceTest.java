@@ -3,11 +3,19 @@ package com.flowgate.service.ratelimit;
 import com.flowgate.core.Algorithm;
 import com.flowgate.core.FailurePolicy;
 import io.lettuce.core.RedisClient;
+import io.lettuce.core.RedisConnectionException;
+import io.lettuce.core.api.StatefulRedisConnection;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Future;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.List;
+import java.util.ArrayList;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -100,5 +108,41 @@ class RateLimitCheckServiceTest {
         assertThat(counter.getId().getTag("outcome")).isEqualTo("denied");
         assertThat(counter.getId().getTag("algorithm")).isEqualTo("TOKEN_BUCKET");
         assertThat(counter.getId().getTag("tenant_id")).isNull();
+    }
+
+    /** Mixed configs, as /check callers can send, must still share one connection attempt. */
+    @Test
+    void concurrentChecksDoNotQueueWhileRedisIsUnreachable() throws Exception {
+        RedisClient slowToFail = new RedisClient() {
+            @Override
+            public StatefulRedisConnection<String, String> connect() {
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new RedisConnectionException("timed out");
+            }
+        };
+        var service = new RateLimitCheckService(slowToFail, FailurePolicy.FAIL_OPEN, new SimpleMeterRegistry());
+
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try {
+            long start = System.nanoTime();
+            List<Future<Boolean>> checks = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                var request = new RateLimitCheckRequest(
+                        "acme", "user:1", Algorithm.TOKEN_BUCKET, 1 + i % 2, Duration.ofMinutes(1));
+                checks.add(pool.submit(() -> service.check(request).allowed()));
+            }
+            for (Future<Boolean> check : checks) {
+                assertThat(check.get(10, TimeUnit.SECONDS)).isTrue();
+            }
+            // Queued, four checks per config take 4 x 500ms = 2s.
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(1_500));
+        } finally {
+            pool.shutdownNow();
+            slowToFail.shutdown();
+        }
     }
 }
