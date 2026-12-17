@@ -11,7 +11,8 @@ spring:
       port: 6379
 
 server:
-  port: 8080
+  # Cloud Run tells the container which port to listen on through $PORT.
+  port: ${PORT:8080}
 
 management:
   endpoints:
