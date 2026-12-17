@@ -85,6 +85,19 @@ class FlowgateAutoConfigurationTest {
                 .run(ctx -> assertThat(ctx).hasNotFailed().hasSingleBean(RateLimitAspect.class));
     }
 
+    @Test
+    void redisUrlWinsOverHostAndPort() throws Exception {
+        runner.withPropertyValues("spring.data.redis.url=rediss://default:secret@example.upstash.io:6379")
+                .run(ctx -> {
+                    var field = RedisClient.class.getDeclaredField("redisURI");
+                    field.setAccessible(true);
+                    var uri = (io.lettuce.core.RedisURI) field.get(ctx.getBean(RedisClient.class));
+                    assertThat(uri.getHost()).isEqualTo("example.upstash.io");
+                    assertThat(uri.isSsl()).isTrue();
+                    assertThat(uri.getTimeout()).isEqualTo(Duration.ofMillis(500));
+                });
+    }
+
     @Configuration(proxyBeanMethods = false)
     static class CustomRedisClient {
         static final RedisClient CLIENT = RedisClient.create("redis://example.invalid:6379");

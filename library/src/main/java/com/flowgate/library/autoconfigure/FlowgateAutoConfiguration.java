@@ -79,16 +79,20 @@ public class FlowgateAutoConfiguration {
     public RedisClient flowgateRedisClient(
             @Value("${spring.data.redis.host:localhost}") String host,
             @Value("${spring.data.redis.port:6379}") int port,
+            @Value("${spring.data.redis.url:}") String url,
             @Value("${flowgate.redis.command-timeout:500ms}") String commandTimeout,
             @Value("${flowgate.redis.connect-timeout:1s}") String connectTimeout) {
         Duration command = DurationStyle.detectAndParse(commandTimeout);
         Duration connect = DurationStyle.detectAndParse(connectTimeout);
 
-        RedisClient client = RedisClient.create(RedisURI.builder()
-                .withHost(host)
-                .withPort(port)
-                .withTimeout(command)
-                .build());
+        // A full URL wins over host/port. Hosted Redis such as Upstash needs one,
+        // because it carries the password and rediss:// (TLS).
+        RedisURI uri = url.isBlank()
+                ? RedisURI.builder().withHost(host).withPort(port).build()
+                : RedisURI.create(url);
+        uri.setTimeout(command);
+
+        RedisClient client = RedisClient.create(uri);
         client.setOptions(ClientOptions.builder()
                 .socketOptions(SocketOptions.builder().connectTimeout(connect).build())
                 .timeoutOptions(TimeoutOptions.enabled(command))

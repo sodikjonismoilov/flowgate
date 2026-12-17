@@ -53,7 +53,11 @@ public class FailSafeRateLimiter implements RateLimiter {
         try {
             return delegate().tryAcquire(key, tokens);
         } catch (RedisException e) {
-            log.warn("Rate limiter backend unreachable for key={}, applying {} policy", key, policy, e);
+            // One line per failure, not a 40-line stack trace: during an outage this
+            // runs on every request. The trace is still there at DEBUG.
+            log.warn("Rate limiter backend unreachable for key={}, applying {} policy: {}",
+                    key, policy, e.getMessage());
+            log.debug("Rate limiter backend failure", e);
             return switch (policy) {
                 case FAIL_OPEN -> RateLimitResult.allowed(
                         config.limit(), config.limit(), Instant.now().plus(config.window()));
