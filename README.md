@@ -26,8 +26,9 @@ curl -s -X POST $URL/check -H 'Content-Type: application/json' \
   -d '{"tenantId":"acme","key":"user:1","algorithm":"SLIDING_WINDOW_LOG","limit":2,"windowMillis":60000}'
 
 # The AI-gateway demo: 20 requests pass (token bucket burst), the 21st gets 429
+KEY=try-$RANDOM   # your own API key, so you get a fresh quota
 for i in $(seq 1 21); do curl -s -o /dev/null -w "%{http_code} " -X POST $URL/v1/completions \
-  -H 'Content-Type: application/json' -H "X-API-Key: try-$RANDOM" -d '{"prompt":"hi"}'; done; echo
+  -H 'Content-Type: application/json' -H "X-API-Key: $KEY" -d '{"prompt":"hi"}'; done; echo
 ```
 
 Please keep it to a handful of requests: it is a demo on a free tier, with instances capped at two.
