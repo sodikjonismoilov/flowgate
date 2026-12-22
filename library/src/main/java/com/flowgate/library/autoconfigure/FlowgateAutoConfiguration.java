@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.EnableAspectJAutoProxy;
@@ -33,6 +34,8 @@ import java.time.Duration;
  *   <li>{@code RedisClient} — Lettuce client pointed at spring.data.redis.host/port.
  *       Skipped if the consuming app already defines its own {@code RedisClient} bean.</li>
  *   <li>{@code RateLimitAspect} — AOP interceptor for {@code @RateLimit} annotations.</li>
+ *   <li>{@code RedisWarmup} — opens one connection at startup so the first request after
+ *       a cold start does not fail open. Off with {@code flowgate.redis.warmup=false}.</li>
  * </ul>
  *
  * <h3>@EnableAspectJAutoProxy</h3>
@@ -99,6 +102,16 @@ public class FlowgateAutoConfiguration {
                 .disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS)
                 .build());
         return client;
+    }
+
+    /**
+     * Opens a Redis connection at startup, before the web server takes traffic.
+     * See {@link RedisWarmup} for why the first request after a cold start needs it.
+     */
+    @Bean
+    @ConditionalOnProperty(name = "flowgate.redis.warmup", havingValue = "true", matchIfMissing = true)
+    public RedisWarmup flowgateRedisWarmup(RedisClient flowgateRedisClient) {
+        return new RedisWarmup(flowgateRedisClient);
     }
 
     /**

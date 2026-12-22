@@ -19,13 +19,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Checks which beans {@link FlowgateAutoConfiguration} registers, and that it backs off
  * when the consuming application provides its own.
  *
- * <p>No Redis needed: {@code RedisClient.create} does not open a connection, and the
- * limiters (which do) are only built on the first {@code @RateLimit} call.
+ * <p>No Redis needed: {@code RedisClient.create} does not open a connection, the
+ * limiters (which do) are only built on the first {@code @RateLimit} call, and the
+ * startup warm-up is switched off here except in the tests about it.
  */
 class FlowgateAutoConfigurationTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(FlowgateAutoConfiguration.class));
+            .withConfiguration(AutoConfigurations.of(FlowgateAutoConfiguration.class))
+            .withPropertyValues("flowgate.redis.warmup=false");
 
     @Test
     void registersRedisClientAspectAndFallbackMeterRegistry() {
@@ -69,6 +71,31 @@ class FlowgateAutoConfigurationTest {
         runner.withPropertyValues("flowgate.redis.connect-timeout=250ms").run(ctx ->
                 assertThat(ctx.getBean(RedisClient.class).getOptions().getSocketOptions().getConnectTimeout())
                         .isEqualTo(Duration.ofMillis(250)));
+    }
+
+    @Test
+    void warmsUpRedisAtStartupByDefault() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(FlowgateAutoConfiguration.class))
+                .withPropertyValues("spring.data.redis.port=1")
+                .run(ctx -> assertThat(ctx).hasSingleBean(RedisWarmup.class));
+    }
+
+    @Test
+    void warmUpCanBeSwitchedOff() {
+        runner.run(ctx -> assertThat(ctx).doesNotHaveBean(RedisWarmup.class));
+    }
+
+    @Test
+    void unreachableRedisAtStartupDoesNotStopTheApplication() {
+        // Port 1 refuses connections: the warm-up must log and carry on, not fail startup.
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(FlowgateAutoConfiguration.class))
+                .withPropertyValues("spring.data.redis.port=1")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx.getBean(RedisWarmup.class).warmUp()).isFalse();
+                });
     }
 
     @Test
