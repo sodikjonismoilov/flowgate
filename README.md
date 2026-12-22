@@ -1,6 +1,6 @@
 # flowgate
 
-[![CI](https://github.com/sodikjonismoilov/flowgate/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/sodikjonismoilov/flowgate/actions/workflows/ci.yml?query=branch%3Adevelop)
+[![CI](https://github.com/sodikjonismoilov/flowgate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sodikjonismoilov/flowgate/actions/workflows/ci.yml?query=branch%3Amain)
 [![Java](https://img.shields.io/badge/Java-21-orange)](https://openjdk.org/projects/jdk/21/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.0-brightgreen)](https://spring.io/projects/spring-boot)
 [![Redis](https://img.shields.io/badge/Redis-Lua%20atomic-red)](https://redis.io/docs/latest/develop/interact/programmability/eval-intro/)
@@ -8,6 +8,31 @@
 > **A distributed rate limiter built as an AI-gateway component.**
 > Four algorithms, Redis-backed with atomic Lua scripts, shipped two ways:
 > an embeddable Spring Boot library and a standalone gRPC/HTTP service.
+
+---
+
+## Try it live
+
+The service runs on Google Cloud Run, with Upstash as the shared Redis:
+**https://flowgate-service-6t3zdmzagq-uk.a.run.app**
+
+It scales to zero when idle, so the first request can take around 10 seconds.
+
+```bash
+URL=https://flowgate-service-6t3zdmzagq-uk.a.run.app
+
+# Ask "is this allowed?" — run it three times: allowed, allowed, denied with retryAfterMillis
+curl -s -X POST $URL/check -H 'Content-Type: application/json' \
+  -d '{"tenantId":"acme","key":"user:1","algorithm":"SLIDING_WINDOW_LOG","limit":2,"windowMillis":60000}'
+
+# The AI-gateway demo: 20 requests pass (token bucket burst), the 21st gets 429
+KEY=try-$RANDOM   # your own API key, so you get a fresh quota
+for i in $(seq 1 21); do curl -s -o /dev/null -w "%{http_code} " -X POST $URL/v1/completions \
+  -H 'Content-Type: application/json' -H "X-API-Key: $KEY" -d '{"prompt":"hi"}'; done; echo
+```
+
+Please keep it to a handful of requests: it is a demo on a free tier, with instances capped at two.
+Only REST is public on Cloud Run; gRPC is available when you [run it locally](#running-it-locally).
 
 ---
 
@@ -594,4 +619,5 @@ algorithm internals.
 - [x] **Week 5** — Standalone gRPC service + REST fallback
 - [x] **Week 6** — JMH benchmarks + k6 load test
 - [x] **Week 7** — Prometheus metrics, Grafana dashboard, structured JSON logging, CI
-- [ ] **Week 8** — Docker image + K8s manifests, demo video, v1.0 release tag
+- [x] **Week 8** — Docker image, live deployment on Cloud Run + Upstash, v1.0 release tag
+- [ ] **v1.1** — Kubernetes manifests, token-based limits for LLM calls

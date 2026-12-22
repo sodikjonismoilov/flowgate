@@ -24,37 +24,37 @@ Both modes share one brain: the `core` module.
 ## 2. Big-picture architecture
 
 ```
-                          ┌─────────────────────────────────────────┐
-   MODE 1 (in-process)    │   Your Spring Boot App                   │
+                          ┌──────────────────────────────────────────┐
+   MODE 1 (in-process)    │   Your Spring Boot app                   │
                           │                                          │
    @RateLimit ───────────►│   flowgate-library                       │
-   on a method            │   (AOP Aspect intercepts the call)       │
+   on a method            │   (AOP aspect intercepts the call)       │
                           └───────────────┬──────────────────────────┘
-                                          │
-                                          │  calls
+                                          │ calls
                                           ▼
-                          ┌─────────────────────────────────────────┐
+                          ┌──────────────────────────────────────────┐
                           │   flowgate-core   ◄── THE BRAIN          │
                           │                                          │
                           │   RateLimiter interface                  │
-                          │     ├─ TokenBucketRateLimiter            │
-                          │     ├─ LeakyBucketRateLimiter            │
-                          │     ├─ SlidingWindowLogRateLimiter       │
-                          │     └─ SlidingWindowCounter (not built)  │
-                          └───────────────▲──────────────────────────┘
-                                          │  calls
-                                          │
-                          ┌───────────────┴──────────────────────────┐
-   MODE 2 (over network)  │   flowgate-service (Spring Boot server)  │
-                          │   POST /check  { key, limit, window }    │
-   Python/Go/Node ───────►│   → { allowed: true, remaining: 73 }     │
-                          └──────────────────────────────────────────┘
-
-   Future (Week 3+):  core ──► Redis  (shared state across many servers)
-   Future (Week 7):   service ──► Prometheus ──► Grafana  (dashboards)
+                          │     ├─ inmemory/  4 algorithms, CAS loops │
+                          │     ├─ redis/     4 algorithms, Lua       │
+                          │     └─ FailSafeRateLimiter (fail open or  │
+                          │        closed when Redis is unreachable) │
+                          └───────▲───────────────────────┬──────────┘
+                                  │ calls                 │ EVAL (atomic Lua)
+                                  │                       ▼
+                          ┌───────┴──────────────────┐  ┌───────────┐
+   MODE 2 (over network)  │   flowgate-service       │  │   Redis   │
+                          │   REST  POST /check      │  │  shared   │
+   Python/Go/Node ───────►│   gRPC  CheckRateLimit   │  │  state    │
+                          │   demo  POST /v1/completions └───────────┘
+                          └───────┬──────────────────┘
+                                  │ /actuator/prometheus
+                                  ▼
+                          Prometheus ──► Grafana
 ```
 
-The key insight: **`flowgate-core` has zero dependency on Spring, Redis, or the web.** It's pure Java. The library and the service are just two different "front doors" into the same algorithms. The hard logic is isolated and testable on its own.
+The key insight: **`flowgate-core` has no dependency on Spring or the web.** Its only outside dependency is the Lettuce Redis client, used by the `redis/` implementations. The library and the service are just two different "front doors" into the same algorithms. The hard logic is isolated and testable on its own.
 
 ---
 
@@ -120,7 +120,7 @@ A tiny abstraction over `System.nanoTime()`. Production passes `System::nanoTime
 
 ## 5. The algorithms
 
-Three of the four are implemented. They all share the **same concurrency pattern**.
+All four are implemented twice: in memory and on Redis. The in-memory versions share the **same concurrency pattern**.
 
 ### The shared trick: lock-free CAS loop
 
@@ -184,24 +184,40 @@ This one uses a **different concurrency approach**: `windows.compute(key, ...)`.
 
 ---
 
-### ⏳ Sliding Window Counter — *not yet implemented*
+### ⏳ Sliding Window Counter — [`SlidingWindowCounterRateLimiter.java`](core/src/main/java/com/flowgate/core/inmemory/SlidingWindowCounterRateLimiter.java)
 
-Defined in [`Algorithm.java`](core/src/main/java/com/flowgate/core/Algorithm.java) and described in the README. Uses a weighted blend of two fixed-window counters to approximate a true sliding window at O(1) memory:
+Uses a weighted blend of two fixed-window counters to approximate a true sliding window at O(1) memory:
 
 ```
 effective_count = current_window_requests
                 + previous_window_requests × (1 - elapsed_fraction)
 ```
 
-~99% accurate and Cloudflare's production default. **Week 2 work.**
+~99% accurate and Cloudflare's production default.
+
+### Redis versions — [`core/redis/`](core/src/main/java/com/flowgate/core/redis/)
+
+Each algorithm also has a Redis implementation, so many servers share one limit. The
+read-decide-write step is a Lua script run with `EVAL`, which Redis executes atomically:
+no two servers can both read "1 left" and both allow. The README's
+"Redis atomicity" section explains why Lua and not `WATCH`/`MULTI`/`EXEC`.
+
+### What happens when Redis is down — [`FailSafeRateLimiter.java`](core/src/main/java/com/flowgate/core/FailSafeRateLimiter.java)
+
+Wraps a Redis limiter. If Redis throws, it applies the configured `FailurePolicy`:
+`FAIL_OPEN` (allow, the default) or `FAIL_CLOSED` (deny). The Redis limiter is built lazily
+through a `Supplier`, so a connection failure while *constructing* it is also caught, and the
+next request simply tries again. The library's Lettuce client is configured to fail fast
+(500ms command timeout, 1s connect timeout, reject commands while disconnected), so failing
+open takes milliseconds rather than Lettuce's default 60 seconds.
 
 ---
 
-## 6. The library — how `@RateLimit` will work
+## 6. The library — how `@RateLimit` works
 
-This is Mode 1. The annotation exists and the skeleton is in place, but enforcement is not wired yet (Week 4).
+This is Mode 1.
 
-### The dream usage
+### Usage
 
 ```java
 @RateLimit(algorithm = TOKEN_BUCKET, key = "#userId", limit = 100, window = "PT1M")
@@ -214,59 +230,59 @@ public Data getData(@RequestParam String userId) { ... }
 ```
 HTTP request
   → Spring MVC
-  → RateLimitAspect.enforce()          ← intercepts BEFORE the controller method runs
+  → RateLimitAspect                    ← intercepts BEFORE the controller method runs
       → evaluate SpEL key expression   (e.g. "#userId" → "42")
-      → call RateLimiter.tryAcquire()
+      → FailSafeRateLimiter → Redis limiter (one per algorithm/limit/window, cached)
       → if allowed: joinPoint.proceed() → controller method runs
       → if rejected: throw RateLimitExceededException
-  → GlobalExceptionHandler catches it  → HTTP 429 with Retry-After header
+  → the app's exception handler        → HTTP 429 with Retry-After and X-RateLimit-* headers
 ```
 
 ### The files
 
-| File | Status | Purpose |
-|---|---|---|
-| [`RateLimit.java`](library/src/main/java/com/flowgate/library/annotation/RateLimit.java) | ✅ Done | The annotation with `algorithm`, `key`, `limit`, `window` attributes |
-| [`RateLimitAspect.java`](library/src/main/java/com/flowgate/library/aspect/RateLimitAspect.java) | 🚧 Stub | `@Around` advice — currently a pass-through, TODO Week 4 |
-| [`RateLimitExceededException.java`](library/src/main/java/com/flowgate/library/exception/RateLimitExceededException.java) | ✅ Done | Thrown on denial; carries `RateLimitResult` for response headers |
-| [`FlowgateAutoConfiguration.java`](library/src/main/java/com/flowgate/library/autoconfigure/FlowgateAutoConfiguration.java) | 🚧 Empty | Spring Boot auto-config; beans registered in Week 4 |
-
-> **Note:** There are two identical `FlowgateAutoConfiguration` classes — one in `autoconfigure/` (registered in the imports file) and a dead-code duplicate in `config/`. The one in `config/` should be deleted.
+| File | Purpose |
+|---|---|
+| [`RateLimit.java`](library/src/main/java/com/flowgate/library/annotation/RateLimit.java) | The annotation: `algorithm`, `key` (SpEL), `limit`, `window` |
+| [`RateLimitAspect.java`](library/src/main/java/com/flowgate/library/aspect/RateLimitAspect.java) | `@Around` advice: resolves the key, checks the limit, records metrics |
+| [`RateLimitExceededException.java`](library/src/main/java/com/flowgate/library/exception/RateLimitExceededException.java) | Thrown on denial; carries the `RateLimitResult` for the response headers |
+| [`FlowgateAutoConfiguration.java`](library/src/main/java/com/flowgate/library/autoconfigure/FlowgateAutoConfiguration.java) | Registers the Lettuce `RedisClient` (host/port or `spring.data.redis.url`), the aspect and a fallback `MeterRegistry` |
+| [`RedisWarmup.java`](library/src/main/java/com/flowgate/library/autoconfigure/RedisWarmup.java) | Opens one Redis connection at startup, so the first request after a cold start does not fail open |
 
 **What is AOP?** "Aspect-Oriented Programming" lets Spring wrap any annotated method with extra behaviour. The `@Around` annotation means: "run my code *instead of* the target method — I decide whether to call through or throw." Spring does this using dynamic proxies — at startup it wraps your beans in a proxy object that routes calls through the aspect first.
 
 ---
 
-## 7. The service & ops (scaffolded — future weeks)
+## 7. The service & ops
 
-| File | Status | Purpose |
-|---|---|---|
-| [`FlowgateServiceApplication.java`](service/src/main/java/com/flowgate/service/FlowgateServiceApplication.java) | 🚧 Shell | Bare Spring Boot `main()`. No `/check` endpoint yet (Week 3–5). |
-| [`docker-compose.yml`](docker-compose.yml) | ✅ Ready | Spins up Redis + optional Prometheus/Grafana stack. Not used by code yet. |
-| [`benchmark/`](benchmark/) | 🚧 Scaffold | JMH speed tests. Will fill the README benchmark table in Week 6. |
+| File | Purpose |
+|---|---|
+| [`RateLimitCheckController.java`](service/src/main/java/com/flowgate/service/controller/RateLimitCheckController.java) | `POST /check`: any language asks "is this allowed?" over REST |
+| [`GrpcRateLimitService.java`](service/src/main/java/com/flowgate/service/grpc/GrpcRateLimitService.java) | The same check over gRPC (port 9091), defined in [`flowgate.proto`](service/src/main/proto/flowgate.proto) |
+| [`RateLimitCheckService.java`](service/src/main/java/com/flowgate/service/ratelimit/RateLimitCheckService.java) | Shared by REST and gRPC; prefixes keys with the tenant ID so tenants never collide |
+| [`LlmGatewayController.java`](service/src/main/java/com/flowgate/service/controller/LlmGatewayController.java) | `POST /v1/completions`: a stubbed AI-gateway endpoint limited per `X-API-Key` with `@RateLimit` |
+| [`GlobalExceptionHandler.java`](service/src/main/java/com/flowgate/service/exception/GlobalExceptionHandler.java) | 429 with rate-limit headers; 400 for invalid input |
+| [`logging/`](service/src/main/java/com/flowgate/service/logging/) | Correlation IDs for REST and gRPC, JSON logs under the `docker` profile |
+| [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml) | Container image, and a local stack: Redis, the service, optional Prometheus and Grafana |
+| [`benchmark/`](benchmark/) | JMH benchmarks for every algorithm, in memory and against Redis |
+
+The live demo runs this same image on Google Cloud Run, with Upstash as the Redis. Cloud Run
+exposes one port, so only REST is public there; gRPC is available locally.
 
 ---
 
-## 8. Where the project actually stands
+## 8. Where the project stands
 
-| Week | Goal | Reality |
-|---|---|---|
-| 1 | Token Bucket, in-memory, tested | ✅ Done (+ 2 bonus algorithms) |
-| 2 | All 4 algorithms behind one interface | 🟡 3 of 4 done; Sliding Window Counter missing |
-| 3 | Redis backend + atomic Lua scripts | ❌ Not started — everything is in-memory |
-| 4 | `@RateLimit` annotation actually enforcing | ❌ Aspect is a pass-through stub |
-| 5 | Standalone gRPC/REST service endpoint | ❌ Empty Spring Boot shell |
-| 6 | JMH benchmarks | ❌ Scaffold only |
-| 7 | Prometheus / Grafana | ❌ Docker config staged, no metrics code yet |
-
-**The engine (core algorithms) is real and working in memory. Everything that turns it into a product — Redis for distributed state, annotation enforcement, the network API, observability — is scaffolded with good explanatory comments but not yet implemented.**
+Everything in the original eight-week plan is built: four algorithms in memory and on Redis,
+the `@RateLimit` library, the REST and gRPC service, metrics and dashboards, benchmarks, a
+container image and a live deployment. Kubernetes manifests are planned for v1.1.
 
 ---
 
 ## 9. Suggested learning order
 
-1. **Run the tests** — `mvn -pl core test`. Watch the three algorithm tests pass. That's the working part.
+1. **Run the tests** — `mvn clean install` (Docker must be running for the Testcontainers tests).
 2. **Read the 3 core contracts** — `RateLimiter`, `RateLimitResult`, `RateLimiterConfig`. They're small and define everything.
-3. **Read `TokenBucketRateLimiter` carefully** — focus on the CAS `while(true)` loop. Once it clicks, the other two are variations.
-4. **Trace the library flow** — the execution diagram in `RateLimitAspect.java`'s Javadoc shows where a request travels end-to-end.
-5. **Ignore service/benchmark/docker for now** — they're future weeks, mostly empty.
+3. **Read `TokenBucketRateLimiter` carefully** — focus on the CAS `while(true)` loop. Once it clicks, the other in-memory limiters are variations.
+4. **Compare it with `RedisTokenBucketRateLimiter`** — the same logic as a Lua script, and why it has to be atomic.
+5. **Read `FailSafeRateLimiter`** — what happens when Redis is down, and the lazy-`Supplier` bug story in the README.
+6. **Trace a request end to end** — `POST /v1/completions` → `RateLimitAspect` → Redis → 429.
