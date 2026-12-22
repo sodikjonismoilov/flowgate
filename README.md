@@ -11,6 +11,30 @@
 
 ---
 
+## Try it live
+
+The service runs on Google Cloud Run, with Upstash as the shared Redis:
+**https://flowgate-service-6t3zdmzagq-uk.a.run.app**
+
+It scales to zero when idle, so the first request can take around 10 seconds.
+
+```bash
+URL=https://flowgate-service-6t3zdmzagq-uk.a.run.app
+
+# Ask "is this allowed?" — run it three times: allowed, allowed, denied with retryAfterMillis
+curl -s -X POST $URL/check -H 'Content-Type: application/json' \
+  -d '{"tenantId":"acme","key":"user:1","algorithm":"SLIDING_WINDOW_LOG","limit":2,"windowMillis":60000}'
+
+# The AI-gateway demo: 20 requests pass (token bucket burst), the 21st gets 429
+for i in $(seq 1 21); do curl -s -o /dev/null -w "%{http_code} " -X POST $URL/v1/completions \
+  -H 'Content-Type: application/json' -H "X-API-Key: try-$RANDOM" -d '{"prompt":"hi"}'; done; echo
+```
+
+Please keep it to a handful of requests: it is a demo on a free tier, with instances capped at two.
+Only REST is public on Cloud Run; gRPC is available when you [run it locally](#running-it-locally).
+
+---
+
 ## The problem this solves
 
 An AI gateway sits in front of expensive, slow, capacity-constrained model backends.
