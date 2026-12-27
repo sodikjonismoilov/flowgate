@@ -214,6 +214,17 @@ class FlowgateServiceIntegrationTest {
         }
 
         @Test
+        void aColonInTheTenantDoesNotReachAnotherTenantsCounter() {
+            String tenant = unique("tenant");
+            check(request(tenant, "b:c", 1));
+            assertThat(check(request(tenant, "b:c", 1)).getBody()).containsEntry("allowed", false);
+
+            assertThat(check(request(tenant + ":b", "c", 1)).getBody()).containsEntry("allowed", true);
+            // Nor does writing the escaped form of that tenant by hand.
+            assertThat(check(request(tenant + "%3Ab", "c", 1)).getBody()).containsEntry("allowed", true);
+        }
+
+        @Test
         void missingKeyIsA400() {
             ResponseEntity<Map> response = check(Map.of("tenantId", unique("tenant"),
                     "algorithm", "TOKEN_BUCKET", "limit", 5, "windowMillis", 60_000));

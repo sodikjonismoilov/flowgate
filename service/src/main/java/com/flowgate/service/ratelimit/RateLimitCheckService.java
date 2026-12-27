@@ -57,7 +57,7 @@ public class RateLimitCheckService {
     public RateLimitResult check(RateLimitCheckRequest request) {
         validate(request);
         RateLimiter limiter = getOrCreateLimiter(request);
-        String namespacedKey = request.tenantId() + ":" + request.key();
+        String namespacedKey = namespacedKey(request.tenantId(), request.key());
         String algorithmTag = request.algorithm().name();
 
         Timer.Sample sample = Timer.start(meterRegistry);
@@ -68,6 +68,15 @@ public class RateLimitCheckService {
                 "outcome", result.outcome().metricTag()).increment();
 
         return result;
+    }
+
+    /**
+     * Joins tenant and key so that no two pairs produce the same string. A ":" inside the
+     * tenant is escaped, otherwise tenant "a:b" with key "c" and tenant "a" with key "b:c"
+     * would share a counter. The key needs no escaping: it is everything after the first ":".
+     */
+    private static String namespacedKey(String tenantId, String key) {
+        return tenantId.replace("%", "%25").replace(":", "%3A") + ":" + key;
     }
 
     private void validate(RateLimitCheckRequest request) {

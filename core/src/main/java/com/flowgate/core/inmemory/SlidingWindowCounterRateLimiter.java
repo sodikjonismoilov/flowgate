@@ -72,27 +72,23 @@ public class SlidingWindowCounterRateLimiter implements RateLimiter {
                 currentState.windowStart += numWindowsPassed * windowNanos;
             }
 
-            double elapsedFraction = Math.clamp(
-                    (double) (now - currentState.windowStart) / windowNanos,
-                    0.0d,
-                    1.0d);
-            long estimatedCount = currentState.currentCount +
-                    (long) Math.floor(currentState.previousCount * (1.0 - elapsedFraction));
+            // Multiply before dividing: 10 * (1 - 0.9) is just under 1 in floating point.
+            long nanosLeft = Math.clamp(windowNanos - (now - currentState.windowStart), 0L, windowNanos);
+            long weightedPrevious = (long) ((double) currentState.previousCount * nanosLeft / windowNanos);
+            long estimatedCount = currentState.currentCount + weightedPrevious;
 
             if (estimatedCount + tokens > limit) {
                 long nanosUntilReset = Math.max(0, windowNanos - (now - currentState.windowStart));
-                Duration retryAfter = Duration.ofNanos(nanosUntilReset);
                 result.set(RateLimitResult.rejected(
                         limit,
-                        Instant.now().plus(retryAfter),
-                        retryAfter
+                        Instant.now().plusNanos(nanosUntilReset),
+                        Duration.ofNanos(nanosUntilFits(currentState, tokens, now))
                 ));
                 return currentState;
             }
 
             currentState.currentCount += tokens;
-            long remaining = Math.max(0, limit - (currentState.currentCount +
-                    (long) Math.floor(currentState.previousCount * (1.0 - elapsedFraction))));
+            long remaining = Math.max(0, limit - (currentState.currentCount + weightedPrevious));
             long nanosUntilReset = Math.max(0, windowNanos - (now - currentState.windowStart));
             result.set(RateLimitResult.allowed(
                     limit,
@@ -103,6 +99,29 @@ public class SlidingWindowCounterRateLimiter implements RateLimiter {
         });
 
         return result.get();
+    }
+
+    /**
+     * Time until the older window has faded enough for a rejected request to fit: the first
+     * instant where {@code floor(count * (1 - elapsed / window)) <= room}. The window reset is
+     * not that instant, because the full count still applies when the next window starts.
+     */
+    private long nanosUntilFits(WindowState state, int tokens, long now) {
+        long windowNanos = config.window().toNanos();
+        long waitFrom = state.windowStart;
+        long fading = state.previousCount;
+        long room = config.limit() - tokens - state.currentCount;
+        if (room < 0) {
+            // The current window alone is too full, so this can only fit in the next one,
+            // where today's current count is the one fading.
+            waitFrom += windowNanos;
+            fading = state.currentCount;
+            room = config.limit() - tokens;
+        }
+        long excess = fading - room - 1;
+        // floor(windowNanos * excess / fading), split up so the product cannot overflow
+        long fitsAfter = windowNanos / fading * excess + windowNanos % fading * excess / fading + 1;
+        return waitFrom + fitsAfter - now;
     }
 
 }
