@@ -105,7 +105,7 @@ public class RateLimitAspect {
         // panel read, so allowed/denied traffic flowing through the @RateLimit
         // annotation was invisible on the dashboard.
         meterRegistry.counter("flowgate.requests", "algorithm", algorithmTag,
-                "outcome", result.allowed() ? "allowed" : "denied").increment();
+                "outcome", result.outcome().metricTag()).increment();
 
         log.debug("Rate limit check: key={}, algorithm={}, allowed={}, remaining={}",
                 key, rateLimit.algorithm(), result.allowed(), result.remaining());

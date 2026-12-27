@@ -17,7 +17,7 @@ import com.flowgate.core.model.RateLimitResult;
  *         .status(HttpStatus.TOO_MANY_REQUESTS)
  *         .header("X-RateLimit-Limit",     String.valueOf(r.limit()))
  *         .header("X-RateLimit-Remaining", String.valueOf(r.remaining()))
- *         .header("Retry-After",           String.valueOf(r.retryAfter().toSeconds()))
+ *         .header("Retry-After",           String.valueOf(r.retryAfterSeconds()))
  *         .build();
  * }
  * }</pre>
@@ -32,11 +32,11 @@ public class RateLimitExceededException extends RuntimeException {
     private final RateLimitResult result;
 
     public RateLimitExceededException(RateLimitResult result) {
-        super(String.format(
-                "Rate limit exceeded. Retry after %ds. (limit=%d)",
-                result.retryAfter().toSeconds(),
-                result.limit()
-        ));
+        super(result.canRetry()
+                ? String.format("Rate limit exceeded. Retry after %ds. (limit=%d)",
+                        result.retryAfterSeconds(), result.limit())
+                : String.format("Request is larger than the rate limit allows and can never succeed. (limit=%d)",
+                        result.limit()));
         this.result = result;
     }
 

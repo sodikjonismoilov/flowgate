@@ -141,6 +141,12 @@ class RateLimitAspectTest {
             for (int i = 0; i < 10; i++) {
                 assertThat(endpoints.exact("anyone")).isEqualTo("ok");
             }
+
+            // Counted apart from ordinary allowed traffic, so an outage shows in the metrics.
+            MeterRegistry registry = ctx.getBean(MeterRegistry.class);
+            assertThat(registry.counter("flowgate.requests",
+                    "algorithm", "SLIDING_WINDOW_LOG", "outcome", "fail_open").count()).isEqualTo(10.0);
+            assertThat(registry.find("flowgate.requests").tag("outcome", "allowed").counter()).isNull();
         });
     }
 

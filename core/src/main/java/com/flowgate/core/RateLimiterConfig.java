@@ -42,6 +42,14 @@ public record RateLimiterConfig(
                 "burstCapacity (" + burstCapacity + ") must be >= limit (" + limit + ")");
     }
 
+    /**
+     * The most units a single request can ever be granted: the burst capacity for a token
+     * bucket, the limit for every other algorithm.
+     */
+    public int capacity() {
+        return algorithm == Algorithm.TOKEN_BUCKET ? burstCapacity : limit;
+    }
+
     // ─── Factory methods ──────────────────────────────────────────────────────
 
     /** Token bucket with burst capacity = 2x the per-window limit (a sensible default). */

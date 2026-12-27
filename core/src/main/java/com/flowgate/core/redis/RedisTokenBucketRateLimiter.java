@@ -161,6 +161,10 @@ public class RedisTokenBucketRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
+        if (tokens > config.capacity()) {
+            return RateLimitResult.exceedsCapacity(config.limit());
+        }
+
         String redisKey = RedisKeys.forRule(config, key);
         long now = clock.millis();
 

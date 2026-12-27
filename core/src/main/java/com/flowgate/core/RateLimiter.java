@@ -46,7 +46,10 @@ public interface RateLimiter {
      *
      * @param key    identifies the rate-limited entity
      * @param tokens number of tokens to consume; must be positive
-     * @return result indicating whether the request is allowed
+     * @return result indicating whether the request is allowed. Asking for more than
+     *         {@link RateLimiterConfig#capacity()} is rejected as
+     *         {@link com.flowgate.core.model.Outcome#EXCEEDS_CAPACITY}: it can never
+     *         succeed, so there is no retry time
      */
     RateLimitResult tryAcquire(String key, int tokens);
 

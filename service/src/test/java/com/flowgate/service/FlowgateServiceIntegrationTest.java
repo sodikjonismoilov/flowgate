@@ -214,6 +214,15 @@ class FlowgateServiceIntegrationTest {
         }
 
         @Test
+        void missingKeyIsA400() {
+            ResponseEntity<Map> response = check(Map.of("tenantId", unique("tenant"),
+                    "algorithm", "TOKEN_BUCKET", "limit", 5, "windowMillis", 60_000));
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).containsEntry("detail", "key must be set");
+        }
+
+        @Test
         void unknownAlgorithmIsA400() {
             ResponseEntity<Map> response = check(Map.of("tenantId", "t", "key", "k",
                     "algorithm", "FIXED_WINDOW", "limit", 5, "windowMillis", 60_000));
@@ -278,6 +287,16 @@ class FlowgateServiceIntegrationTest {
         void unspecifiedAlgorithmIsInvalidArgument() {
             CheckRequest bad = request(unique("tenant"), "user:1", 5)
                     .setAlgorithm(Algorithm.ALGORITHM_UNSPECIFIED).build();
+
+            assertThatThrownBy(() -> stub.checkRateLimit(bad))
+                    .isInstanceOf(StatusRuntimeException.class)
+                    .extracting(e -> ((StatusRuntimeException) e).getStatus().getCode())
+                    .isEqualTo(Status.Code.INVALID_ARGUMENT);
+        }
+
+        @Test
+        void missingKeyIsInvalidArgument() {
+            CheckRequest bad = request(unique("tenant"), "", 5).build();
 
             assertThatThrownBy(() -> stub.checkRateLimit(bad))
                     .isInstanceOf(StatusRuntimeException.class)

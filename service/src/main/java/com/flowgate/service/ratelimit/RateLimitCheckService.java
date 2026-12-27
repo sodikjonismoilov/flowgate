@@ -65,7 +65,7 @@ public class RateLimitCheckService {
         sample.stop(meterRegistry.timer("flowgate.check.duration", "algorithm", algorithmTag));
 
         meterRegistry.counter("flowgate.requests", "algorithm", algorithmTag,
-                "outcome", result.allowed() ? "allowed" : "denied").increment();
+                "outcome", result.outcome().metricTag()).increment();
 
         return result;
     }
@@ -73,6 +73,9 @@ public class RateLimitCheckService {
     private void validate(RateLimitCheckRequest request) {
         if (request.tenantId() == null || request.tenantId().isBlank()) {
             throw new IllegalArgumentException("tenant_id must be set");
+        }
+        if (request.key() == null || request.key().isBlank()) {
+            throw new IllegalArgumentException("key must be set");
         }
         if (request.algorithm() == null) {
             throw new IllegalArgumentException("algorithm must be set");

@@ -95,7 +95,8 @@ A `record` (immutable data holder) that carries back everything the caller needs
 
 | Field | Purpose |
 |---|---|
-| `allowed` | Yes or no |
+| `outcome` | Why: `ALLOWED`, `DENIED`, `FAILED_OPEN` (Redis unreachable, let through) or `EXCEEDS_CAPACITY` (asked for more than the rule can ever hold, so retrying is pointless) |
+| `allowed()` | Yes or no, derived from `outcome` |
 | `remaining` | Requests left in the current window |
 | `resetAt` | When the quota refreshes |
 | `retryAfter` | How long to wait (used for the HTTP `Retry-After` header on a 429) |
@@ -201,6 +202,10 @@ Each algorithm also has a Redis implementation, so many servers share one limit.
 read-decide-write step is a Lua script run with `EVAL`, which Redis executes atomically:
 no two servers can both read "1 left" and both allow. The README's
 "Redis atomicity" section explains why Lua and not `WATCH`/`MULTI`/`EXEC`.
+
+All limiters share one connection ([`SharedRedisConnection`](core/src/main/java/com/flowgate/core/redis/SharedRedisConnection.java)),
+and the Redis key includes the rule ([`RedisKeys`](core/src/main/java/com/flowgate/core/redis/RedisKeys.java)),
+so "5 per second" and "1000 per hour" on the same user are counted separately.
 
 ### What happens when Redis is down — [`FailSafeRateLimiter.java`](core/src/main/java/com/flowgate/core/FailSafeRateLimiter.java)
 

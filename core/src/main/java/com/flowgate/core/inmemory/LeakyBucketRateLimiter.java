@@ -37,6 +37,10 @@ public class LeakyBucketRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
+        if (tokens > config.capacity()) {
+            return RateLimitResult.exceedsCapacity(config.limit());
+        }
+
         AtomicReference<BucketState> ref = buckets.computeIfAbsent(
                 key,
                 k -> new AtomicReference<>(new BucketState(clock.nanoTime(), 0))
