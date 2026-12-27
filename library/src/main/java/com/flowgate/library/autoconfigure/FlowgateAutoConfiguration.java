@@ -1,6 +1,7 @@
 package com.flowgate.library.autoconfigure;
 
 import com.flowgate.core.FailurePolicy;
+import com.flowgate.core.redis.SharedRedisConnection;
 import com.flowgate.library.aspect.RateLimitAspect;
 import io.lettuce.core.ClientOptions;
 import io.lettuce.core.RedisClient;
@@ -33,6 +34,8 @@ import java.time.Duration;
  * <ul>
  *   <li>{@code RedisClient} — Lettuce client pointed at spring.data.redis.host/port.
  *       Skipped if the consuming app already defines its own {@code RedisClient} bean.</li>
+ *   <li>{@code SharedRedisConnection} — the one connection all rate limiters use,
+ *       opened on the first check.</li>
  *   <li>{@code RateLimitAspect} — AOP interceptor for {@code @RateLimit} annotations.</li>
  *   <li>{@code RedisWarmup} — opens one connection at startup so the first request after
  *       a cold start does not fail open. Off with {@code flowgate.redis.warmup=false}.</li>
@@ -127,13 +130,24 @@ public class FlowgateAutoConfiguration {
     }
 
     /**
-     * The AOP aspect that intercepts {@code @RateLimit}-annotated methods.
-     * Injected with the {@code RedisClient} bean (ours or the app's own).
+     * The connection every limiter shares, however many rules there are. Creating the bean
+     * does not connect; Spring closes it on shutdown, before the {@code RedisClient}.
      */
     @Bean
-    public RateLimitAspect rateLimitAspect(RedisClient flowgateRedisClient,
+    @ConditionalOnMissingBean
+    public SharedRedisConnection flowgateRedisConnection(RedisClient flowgateRedisClient) {
+        return new SharedRedisConnection(flowgateRedisClient);
+    }
+
+    /**
+     * The AOP aspect that intercepts {@code @RateLimit}-annotated methods.
+     * Injected with the shared connection, opened from the {@code RedisClient} bean
+     * (ours or the app's own).
+     */
+    @Bean
+    public RateLimitAspect rateLimitAspect(SharedRedisConnection flowgateRedisConnection,
                                            @Value("${flowgate.failure-policy:FAIL_OPEN}") FailurePolicy failurePolicy,
                                            MeterRegistry flowgateMeterRegistry) {
-        return new RateLimitAspect(flowgateRedisClient, failurePolicy, flowgateMeterRegistry);
+        return new RateLimitAspect(flowgateRedisConnection, failurePolicy, flowgateMeterRegistry);
     }
 }

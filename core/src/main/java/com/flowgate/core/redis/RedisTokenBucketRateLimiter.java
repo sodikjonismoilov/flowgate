@@ -37,7 +37,8 @@ import java.util.List;
  * passed through Lua. Milliseconds (~1.7 × 10^12) are well within the safe range.
  *
  * <h3>Key structure</h3>
- * Keys are namespaced as {@code flowgate:token_bucket:<caller-supplied-key>}.
+ * Keys are namespaced by rule, see {@link RedisKeys}:
+ * {@code flowgate:token_bucket:<limit>:<windowMs>:<burst>:<caller-supplied-key>}.
  * The caller controls the key semantics: "user:42", "ip:203.0.113.1", etc.
  *
  * <h3>TTL strategy</h3>
@@ -51,7 +52,7 @@ public class RedisTokenBucketRateLimiter implements RateLimiter {
     /**
      * Lua script that executes atomically on the Redis server.
      *
-     * KEYS[1]  — the Redis key for this bucket (e.g. "flowgate:token_bucket:user:42")
+     * KEYS[1]  — the Redis key for this bucket (e.g. "flowgate:token_bucket:10:60000:20:user:42")
      * ARGV[1]  — burstCapacity  (max tokens the bucket can hold)
      * ARGV[2]  — refillRate     (tokens per millisecond, as a decimal)
      * ARGV[3]  — requested      (tokens this request wants to consume)
@@ -137,8 +138,17 @@ public class RedisTokenBucketRateLimiter implements RateLimiter {
      * asserted without waiting on real time.
      */
     public RedisTokenBucketRateLimiter(RateLimiterConfig config, RedisClient redisClient, MillisClock clock) {
+        this(config, redisClient.connect(), clock);
+    }
+
+    /** Uses an existing connection, so that many limiters can share one. */
+    public RedisTokenBucketRateLimiter(RateLimiterConfig config, StatefulRedisConnection<String, String> connection) {
+        this(config, connection, System::currentTimeMillis);
+    }
+
+    public RedisTokenBucketRateLimiter(
+            RateLimiterConfig config, StatefulRedisConnection<String, String> connection, MillisClock clock) {
         this.config = config;
-        StatefulRedisConnection<String, String> connection = redisClient.connect();
         this.redis = connection.sync();
         this.refillRatePerMs = (double) config.limit() / config.window().toMillis();
         this.clock = clock;
@@ -151,7 +161,7 @@ public class RedisTokenBucketRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
-        String redisKey = "flowgate:token_bucket:" + key;
+        String redisKey = RedisKeys.forRule(config, key);
         long now = clock.millis();
 
         // EVAL sends the script + arguments to Redis in one round trip.

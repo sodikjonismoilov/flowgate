@@ -121,8 +121,17 @@ public class RedisSlidingWindowCounterRateLimiter implements RateLimiter {
     }
 
     public RedisSlidingWindowCounterRateLimiter(RateLimiterConfig config, RedisClient redisClient, MillisClock clock) {
+        this(config, redisClient.connect(), clock);
+    }
+
+    /** Uses an existing connection, so that many limiters can share one. */
+    public RedisSlidingWindowCounterRateLimiter(RateLimiterConfig config, StatefulRedisConnection<String, String> connection) {
+        this(config, connection, System::currentTimeMillis);
+    }
+
+    public RedisSlidingWindowCounterRateLimiter(
+            RateLimiterConfig config, StatefulRedisConnection<String, String> connection, MillisClock clock) {
         this.config = config;
-        StatefulRedisConnection<String, String> connection = redisClient.connect();
         this.redis = connection.sync();
         this.clock = clock;
     }
@@ -135,7 +144,7 @@ public class RedisSlidingWindowCounterRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
-        String redisKey = "flowgate:sliding_window_counter:" + key;
+        String redisKey = RedisKeys.forRule(config, key);
         long now = clock.millis();
 
         @SuppressWarnings("unchecked")

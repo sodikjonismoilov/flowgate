@@ -7,7 +7,7 @@ import com.flowgate.core.redis.RedisLeakyBucketRateLimiter;
 import com.flowgate.core.redis.RedisSlidingWindowCounterRateLimiter;
 import com.flowgate.core.redis.RedisSlidingWindowLogRateLimiter;
 import com.flowgate.core.redis.RedisTokenBucketRateLimiter;
-import io.lettuce.core.RedisClient;
+import com.flowgate.core.redis.SharedRedisConnection;
 import org.springframework.stereotype.Component;
 
 import com.flowgate.core.FailurePolicy;
@@ -29,13 +29,15 @@ import io.micrometer.core.instrument.Timer;
  *
  * <h3>Limiter caching</h3>
  * Mirrors {@code RateLimitAspect}'s pattern: a {@link RateLimiter} is cheap to
- * reuse (all mutable state lives in Redis) but not free to construct (opens a
- * connection), so instances are cached by {@code (algorithm, limit, windowMillis)}.
+ * reuse because all mutable state lives in Redis, so instances are cached by
+ * {@code (algorithm, limit, windowMillis)}. They all use one {@link SharedRedisConnection}:
+ * callers choose the limit and window, so a connection per rule would let any caller
+ * open as many as they liked.
  */
 @Component
 public class RateLimitCheckService {
 
-    private final RedisClient redisClient;
+    private final SharedRedisConnection redis;
 
     private final ConcurrentHashMap<String, RateLimiter> limiterCache = new ConcurrentHashMap<>();
 
@@ -44,10 +46,10 @@ public class RateLimitCheckService {
     private final MeterRegistry meterRegistry;
 
     public RateLimitCheckService(
-            RedisClient redisClient,
+            SharedRedisConnection redis,
             @Value("${flowgate.failure-policy:FAIL_OPEN}") FailurePolicy failurePolicy,
             MeterRegistry meterRegistry) {
-        this.redisClient = redisClient;
+        this.redis = redis;
         this.failurePolicy = failurePolicy;
         this.meterRegistry = meterRegistry;
     }
@@ -101,10 +103,10 @@ public class RateLimitCheckService {
         };
 
         Supplier<RateLimiter> delegateSupplier = () -> switch (algorithm) {
-            case TOKEN_BUCKET -> new RedisTokenBucketRateLimiter(config, redisClient);
-            case LEAKY_BUCKET -> new RedisLeakyBucketRateLimiter(config, redisClient);
-            case SLIDING_WINDOW_LOG -> new RedisSlidingWindowLogRateLimiter(config, redisClient);
-            case SLIDING_WINDOW_COUNTER -> new RedisSlidingWindowCounterRateLimiter(config, redisClient);
+            case TOKEN_BUCKET -> new RedisTokenBucketRateLimiter(config, redis.get());
+            case LEAKY_BUCKET -> new RedisLeakyBucketRateLimiter(config, redis.get());
+            case SLIDING_WINDOW_LOG -> new RedisSlidingWindowLogRateLimiter(config, redis.get());
+            case SLIDING_WINDOW_COUNTER -> new RedisSlidingWindowCounterRateLimiter(config, redis.get());
         };
 
         return new FailSafeRateLimiter(config, delegateSupplier, failurePolicy);

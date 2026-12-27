@@ -8,6 +8,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
+import io.lettuce.core.RedisClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -66,6 +67,9 @@ class FlowgateServiceIntegrationTest {
 
     @Autowired
     TestRestTemplate http;
+
+    @Autowired
+    RedisClient redisClient;
 
     private static String unique(String prefix) {
         return prefix + "-" + UUID.randomUUID();
@@ -168,6 +172,35 @@ class FlowgateServiceIntegrationTest {
             assertThat(check(request(acme, "user:42", 1)).getBody()).containsEntry("allowed", false);
 
             assertThat(check(request(widgetco, "user:42", 1)).getBody()).containsEntry("allowed", true);
+        }
+
+        @Test
+        void newLimitsFromCallersDoNotOpenNewRedisConnections() {
+            String tenant = unique("tenant");
+            check(request(tenant, "user:1", 1));   // the shared connection is open from here on
+            long before = redisConnections();
+
+            for (int limit = 101; limit <= 130; limit++) {
+                assertThat(check(request(tenant, "user:1", limit)).getBody()).containsEntry("allowed", true);
+            }
+
+            assertThat(redisConnections()).isEqualTo(before);
+        }
+
+        private long redisConnections() {
+            try (var connection = redisClient.connect()) {
+                return connection.sync().clientList().lines().filter(line -> !line.isBlank()).count();
+            }
+        }
+
+        @Test
+        void differentRulesOnOneKeyAreCountedSeparately() {
+            String tenant = unique("tenant");
+            check(request(tenant, "user:1", 1));
+            assertThat(check(request(tenant, "user:1", 1)).getBody()).containsEntry("allowed", false);
+
+            assertThat(check(request(tenant, "user:1", 10)).getBody())
+                    .containsEntry("allowed", true).containsEntry("remaining", 9);
         }
 
         @Test

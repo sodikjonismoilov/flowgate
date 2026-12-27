@@ -11,12 +11,12 @@ import org.springframework.beans.factory.SmartInitializingSingleton;
  * Opens one Redis connection while the application starts, before it accepts traffic.
  *
  * <h3>Why</h3>
- * Each rate limiter opens its connection lazily, on the first request that uses it.
+ * The rate limiters' shared connection is opened lazily, by the first request that needs it.
  * On a cold start the first connection is the slow one: Lettuce creates its event loops,
  * the JVM loads and initialises Netty and TLS, and DNS is resolved. Against a TLS endpoint
  * such as Upstash that can exceed the 1s connect timeout, so the first request after a
  * cold start failed open even though Redis was healthy. Doing that work here, once,
- * makes the limiters' own connections fast.
+ * makes the shared connection fast to open.
  *
  * <h3>When it runs</h3>
  * {@link SmartInitializingSingleton#afterSingletonsInstantiated()} runs after all beans

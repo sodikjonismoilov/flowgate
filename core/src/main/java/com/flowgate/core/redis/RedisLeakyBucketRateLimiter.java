@@ -108,8 +108,17 @@ public class  RedisLeakyBucketRateLimiter implements RateLimiter {
     }
 
     public RedisLeakyBucketRateLimiter(RateLimiterConfig config, RedisClient redisClient, MillisClock clock) {
+        this(config, redisClient.connect(), clock);
+    }
+
+    /** Uses an existing connection, so that many limiters can share one. */
+    public RedisLeakyBucketRateLimiter(RateLimiterConfig config, StatefulRedisConnection<String, String> connection) {
+        this(config, connection, System::currentTimeMillis);
+    }
+
+    public RedisLeakyBucketRateLimiter(
+            RateLimiterConfig config, StatefulRedisConnection<String, String> connection, MillisClock clock) {
         this.config = config;
-        StatefulRedisConnection<String, String> connection = redisClient.connect();
         this.redis = connection.sync();
         this.leakRatePerMs = (double) config.limit() / config.window().toMillis();
         this.clock = clock;
@@ -122,7 +131,7 @@ public class  RedisLeakyBucketRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
-        String redisKey = "flowgate:leaky_bucket:" + key;
+        String redisKey = RedisKeys.forRule(config, key);
         long now = clock.millis();
 
         @SuppressWarnings("unchecked")

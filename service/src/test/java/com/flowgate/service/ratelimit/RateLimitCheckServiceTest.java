@@ -2,6 +2,7 @@ package com.flowgate.service.ratelimit;
 
 import com.flowgate.core.Algorithm;
 import com.flowgate.core.FailurePolicy;
+import com.flowgate.core.redis.SharedRedisConnection;
 import io.lettuce.core.RedisClient;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterAll;
@@ -37,7 +38,7 @@ class RateLimitCheckServiceTest {
     }
 
     private static RateLimitCheckService service(FailurePolicy policy) {
-        return new RateLimitCheckService(unreachable, policy, new SimpleMeterRegistry());
+        return new RateLimitCheckService(new SharedRedisConnection(unreachable), policy, new SimpleMeterRegistry());
     }
 
     private static RateLimitCheckRequest valid() {
@@ -91,7 +92,7 @@ class RateLimitCheckServiceTest {
     @Test
     void recordsTheOutcomeWithoutATenantTag() {
         var registry = new SimpleMeterRegistry();
-        var service = new RateLimitCheckService(unreachable, FailurePolicy.FAIL_CLOSED, registry);
+        var service = new RateLimitCheckService(new SharedRedisConnection(unreachable), FailurePolicy.FAIL_CLOSED, registry);
 
         service.check(valid());
 
