@@ -49,7 +49,7 @@ jobs:
 
       # Fail fast on compile errors before spending time pulling Redis images.
       - name: Compile (fail fast)
-        run: mvn -B -ntp clean compile
+        run: bash .github/scripts/maven-retry.sh mvn -B -ntp clean compile
 
       # Full reactor build: core -> library -> service, all tests included.
       # Testcontainers pulls the Redis image from Docker Hub on first use.
@@ -63,7 +63,7 @@ jobs:
       #   mvn clean install -pl :flowgate-service -am
       # `-pl service` will fail with "Could not find the selected project".
       - name: Build and test (full reactor)
-        run: mvn -B -ntp verify
+        run: bash .github/scripts/maven-retry.sh mvn -B -ntp verify
         # -B    batch mode (no interactive prompts, cleaner CI output)
         # -ntp  no transfer progress (kills the download-progress spam)
         # verify = compile + test + package, without installing to the local repo
@@ -105,4 +105,4 @@ jobs:
       # flowgate-benchmark, skipping the service module (and its protobuf
       # codegen) entirely. Tests are skipped, so no Docker is needed here.
       - name: Package benchmarks
-        run: mvn -B -ntp -Pbenchmarks -pl :flowgate-benchmark -am -DskipTests package
+        run: bash .github/scripts/maven-retry.sh mvn -B -ntp -Pbenchmarks -pl :flowgate-benchmark -am -DskipTests package
