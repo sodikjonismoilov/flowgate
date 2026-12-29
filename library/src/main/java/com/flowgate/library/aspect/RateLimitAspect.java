@@ -8,9 +8,9 @@ import com.flowgate.core.redis.RedisLeakyBucketRateLimiter;
 import com.flowgate.core.redis.RedisSlidingWindowCounterRateLimiter;
 import com.flowgate.core.redis.RedisSlidingWindowLogRateLimiter;
 import com.flowgate.core.redis.RedisTokenBucketRateLimiter;
+import com.flowgate.core.redis.SharedRedisConnection;
 import com.flowgate.library.annotation.RateLimit;
 import com.flowgate.library.exception.RateLimitExceededException;
-import io.lettuce.core.RedisClient;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
@@ -68,7 +68,7 @@ public class RateLimitAspect {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimitAspect.class);
 
-    private final RedisClient redisClient;
+    private final SharedRedisConnection redis;
     private final FailurePolicy failurePolicy;
     private final MeterRegistry meterRegistry;
 
@@ -82,8 +82,8 @@ public class RateLimitAspect {
     private final ExpressionParser spelParser = new SpelExpressionParser();
     private final DefaultParameterNameDiscoverer paramDiscoverer = new DefaultParameterNameDiscoverer();
 
-    public RateLimitAspect(RedisClient redisClient, FailurePolicy failurePolicy, MeterRegistry meterRegistry ) {
-        this.redisClient = redisClient;
+    public RateLimitAspect(SharedRedisConnection redis, FailurePolicy failurePolicy, MeterRegistry meterRegistry ) {
+        this.redis = redis;
         this.failurePolicy = failurePolicy;
         this.meterRegistry = meterRegistry;
     }
@@ -105,7 +105,7 @@ public class RateLimitAspect {
         // panel read, so allowed/denied traffic flowing through the @RateLimit
         // annotation was invisible on the dashboard.
         meterRegistry.counter("flowgate.requests", "algorithm", algorithmTag,
-                "outcome", result.allowed() ? "allowed" : "denied").increment();
+                "outcome", result.outcome().metricTag()).increment();
 
         log.debug("Rate limit check: key={}, algorithm={}, allowed={}, remaining={}",
                 key, rateLimit.algorithm(), result.allowed(), result.remaining());
@@ -173,10 +173,10 @@ public class RateLimitAspect {
         };
 
         Supplier<RateLimiter> delegateSupplier = () -> switch (algorithm) {
-            case TOKEN_BUCKET         -> new RedisTokenBucketRateLimiter(config, redisClient);
-            case LEAKY_BUCKET         -> new RedisLeakyBucketRateLimiter(config, redisClient);
-            case SLIDING_WINDOW_LOG   -> new RedisSlidingWindowLogRateLimiter(config, redisClient);
-            case SLIDING_WINDOW_COUNTER -> new RedisSlidingWindowCounterRateLimiter(config, redisClient);
+            case TOKEN_BUCKET         -> new RedisTokenBucketRateLimiter(config, redis.get());
+            case LEAKY_BUCKET         -> new RedisLeakyBucketRateLimiter(config, redis.get());
+            case SLIDING_WINDOW_LOG   -> new RedisSlidingWindowLogRateLimiter(config, redis.get());
+            case SLIDING_WINDOW_COUNTER -> new RedisSlidingWindowCounterRateLimiter(config, redis.get());
         };
 
         return new FailSafeRateLimiter(config, delegateSupplier, failurePolicy);

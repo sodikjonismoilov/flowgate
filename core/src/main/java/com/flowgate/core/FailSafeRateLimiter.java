@@ -22,8 +22,8 @@ import java.util.function.Supplier;
  * reinterpreted as "Redis is down."
  *
  * <p>The delegate is built lazily from {@code delegateSupplier} on first use,
- * inside the same try/catch as {@code tryAcquire}. Redis-backed limiters open
- * their connection in their constructor, so if the delegate were built eagerly
+ * inside the same try/catch as {@code tryAcquire}. Redis-backed limiters need an
+ * open connection to be constructed, so if the delegate were built eagerly
  * (before this class exists to catch anything) a connection failure at
  * construction time would bypass the failure policy entirely and surface as an
  * unhandled exception instead of a fail-open/fail-closed decision.
@@ -50,6 +50,10 @@ public class FailSafeRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
+        if (tokens > config.capacity()) {
+            return RateLimitResult.exceedsCapacity(config.limit());
+        }
+
         try {
             return delegate().tryAcquire(key, tokens);
         } catch (RedisException e) {
@@ -59,8 +63,8 @@ public class FailSafeRateLimiter implements RateLimiter {
                     key, policy, e.getMessage());
             log.debug("Rate limiter backend failure", e);
             return switch (policy) {
-                case FAIL_OPEN -> RateLimitResult.allowed(
-                        config.limit(), config.limit(), Instant.now().plus(config.window()));
+                case FAIL_OPEN -> RateLimitResult.failedOpen(
+                        config.limit(), Instant.now().plus(config.window()));
                 case FAIL_CLOSED -> RateLimitResult.rejected(
                         config.limit(), Instant.now().plus(config.window()), Duration.ofSeconds(1));
             };

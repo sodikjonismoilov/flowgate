@@ -8,6 +8,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
+import io.lettuce.core.RedisClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -66,6 +67,9 @@ class FlowgateServiceIntegrationTest {
 
     @Autowired
     TestRestTemplate http;
+
+    @Autowired
+    RedisClient redisClient;
 
     private static String unique(String prefix) {
         return prefix + "-" + UUID.randomUUID();
@@ -171,6 +175,35 @@ class FlowgateServiceIntegrationTest {
         }
 
         @Test
+        void newLimitsFromCallersDoNotOpenNewRedisConnections() {
+            String tenant = unique("tenant");
+            check(request(tenant, "user:1", 1));   // the shared connection is open from here on
+            long before = redisConnections();
+
+            for (int limit = 101; limit <= 130; limit++) {
+                assertThat(check(request(tenant, "user:1", limit)).getBody()).containsEntry("allowed", true);
+            }
+
+            assertThat(redisConnections()).isEqualTo(before);
+        }
+
+        private long redisConnections() {
+            try (var connection = redisClient.connect()) {
+                return connection.sync().clientList().lines().filter(line -> !line.isBlank()).count();
+            }
+        }
+
+        @Test
+        void differentRulesOnOneKeyAreCountedSeparately() {
+            String tenant = unique("tenant");
+            check(request(tenant, "user:1", 1));
+            assertThat(check(request(tenant, "user:1", 1)).getBody()).containsEntry("allowed", false);
+
+            assertThat(check(request(tenant, "user:1", 10)).getBody())
+                    .containsEntry("allowed", true).containsEntry("remaining", 9);
+        }
+
+        @Test
         void invalidRequestIsA400NotA500() {
             ResponseEntity<Map> blankTenant = check(request("", "user:1", 5));
             ResponseEntity<Map> zeroLimit = check(request(unique("tenant"), "user:1", 0));
@@ -178,6 +211,26 @@ class FlowgateServiceIntegrationTest {
             assertThat(blankTenant.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
             assertThat(blankTenant.getBody()).containsEntry("detail", "tenant_id must be set");
             assertThat(zeroLimit.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+
+        @Test
+        void aColonInTheTenantDoesNotReachAnotherTenantsCounter() {
+            String tenant = unique("tenant");
+            check(request(tenant, "b:c", 1));
+            assertThat(check(request(tenant, "b:c", 1)).getBody()).containsEntry("allowed", false);
+
+            assertThat(check(request(tenant + ":b", "c", 1)).getBody()).containsEntry("allowed", true);
+            // Nor does writing the escaped form of that tenant by hand.
+            assertThat(check(request(tenant + "%3Ab", "c", 1)).getBody()).containsEntry("allowed", true);
+        }
+
+        @Test
+        void missingKeyIsA400() {
+            ResponseEntity<Map> response = check(Map.of("tenantId", unique("tenant"),
+                    "algorithm", "TOKEN_BUCKET", "limit", 5, "windowMillis", 60_000));
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).containsEntry("detail", "key must be set");
         }
 
         @Test
@@ -245,6 +298,16 @@ class FlowgateServiceIntegrationTest {
         void unspecifiedAlgorithmIsInvalidArgument() {
             CheckRequest bad = request(unique("tenant"), "user:1", 5)
                     .setAlgorithm(Algorithm.ALGORITHM_UNSPECIFIED).build();
+
+            assertThatThrownBy(() -> stub.checkRateLimit(bad))
+                    .isInstanceOf(StatusRuntimeException.class)
+                    .extracting(e -> ((StatusRuntimeException) e).getStatus().getCode())
+                    .isEqualTo(Status.Code.INVALID_ARGUMENT);
+        }
+
+        @Test
+        void missingKeyIsInvalidArgument() {
+            CheckRequest bad = request(unique("tenant"), "", 5).build();
 
             assertThatThrownBy(() -> stub.checkRateLimit(bad))
                     .isInstanceOf(StatusRuntimeException.class)

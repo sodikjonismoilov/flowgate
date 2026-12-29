@@ -1,6 +1,8 @@
 package com.flowgate.benchmark;
 
 import com.flowgate.core.RateLimiter;
+import com.flowgate.core.RateLimiterConfig;
+import com.flowgate.core.redis.RedisKeys;
 import com.flowgate.core.redis.RedisLeakyBucketRateLimiter;
 import com.flowgate.core.redis.RedisSlidingWindowCounterRateLimiter;
 import com.flowgate.core.redis.RedisSlidingWindowLogRateLimiter;
@@ -42,12 +44,12 @@ public class RedisLimiterState {
     private static final String HOST = System.getProperty("flowgate.bench.redis.host", "localhost");
     private static final int PORT = Integer.getInteger("flowgate.bench.redis.port", 6379);
 
-    /** Key prefixes the core limiters write under — used to clean up after the run. */
-    private static final String[] PREFIXES = {
-            "flowgate:token_bucket:",
-            "flowgate:leaky_bucket:",
-            "flowgate:sliding_window_log:",
-            "flowgate:sliding_window_counter:"
+    /** The rules under test — used to find the keys to clean up after the run. */
+    private static final RateLimiterConfig[] RULES = {
+            BenchmarkConfigs.tokenBucket(),
+            BenchmarkConfigs.leakyBucket(),
+            BenchmarkConfigs.slidingWindowLog(),
+            BenchmarkConfigs.slidingWindowCounter()
     };
 
     public RateLimiter tokenBucket;
@@ -132,13 +134,13 @@ public class RedisLimiterState {
         if (probe == null || keys == null) {
             return;
         }
-        String[] doomed = new String[PREFIXES.length * (keys.length + 1)];
+        String[] doomed = new String[RULES.length * (keys.length + 1)];
         int i = 0;
-        for (String prefix : PREFIXES) {
+        for (RateLimiterConfig rule : RULES) {
             for (String key : keys) {
-                doomed[i++] = prefix + key;
+                doomed[i++] = RedisKeys.forRule(rule, key);
             }
-            doomed[i++] = prefix + "bench:redis:warmup";
+            doomed[i++] = RedisKeys.forRule(rule, "bench:redis:warmup");
         }
         probe.sync().del(doomed);
     }

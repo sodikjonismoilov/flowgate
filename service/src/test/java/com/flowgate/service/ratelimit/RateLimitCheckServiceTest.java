@@ -2,11 +2,15 @@ package com.flowgate.service.ratelimit;
 
 import com.flowgate.core.Algorithm;
 import com.flowgate.core.FailurePolicy;
+import com.flowgate.core.redis.SharedRedisConnection;
 import io.lettuce.core.RedisClient;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 
@@ -37,7 +41,7 @@ class RateLimitCheckServiceTest {
     }
 
     private static RateLimitCheckService service(FailurePolicy policy) {
-        return new RateLimitCheckService(unreachable, policy, new SimpleMeterRegistry());
+        return new RateLimitCheckService(new SharedRedisConnection(unreachable), policy, new SimpleMeterRegistry());
     }
 
     private static RateLimitCheckRequest valid() {
@@ -50,6 +54,16 @@ class RateLimitCheckServiceTest {
         assertThatThrownBy(() -> service(FailurePolicy.FAIL_OPEN).check(request))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("tenant_id");
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", " "})
+    void rejectsMissingKey(String key) {
+        var request = new RateLimitCheckRequest("acme", key, Algorithm.TOKEN_BUCKET, 5, Duration.ofMinutes(1));
+        assertThatThrownBy(() -> service(FailurePolicy.FAIL_OPEN).check(request))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("key must be set");
     }
 
     @Test
@@ -89,9 +103,21 @@ class RateLimitCheckServiceTest {
     }
 
     @Test
+    void countsFailOpenSeparatelyFromAllowed() {
+        var registry = new SimpleMeterRegistry();
+        var service = new RateLimitCheckService(
+                new SharedRedisConnection(unreachable), FailurePolicy.FAIL_OPEN, registry);
+
+        assertThat(service.check(valid()).allowed()).isTrue();
+
+        assertThat(registry.find("flowgate.requests").tag("outcome", "fail_open").counter().count()).isEqualTo(1.0);
+        assertThat(registry.find("flowgate.requests").tag("outcome", "allowed").counter()).isNull();
+    }
+
+    @Test
     void recordsTheOutcomeWithoutATenantTag() {
         var registry = new SimpleMeterRegistry();
-        var service = new RateLimitCheckService(unreachable, FailurePolicy.FAIL_CLOSED, registry);
+        var service = new RateLimitCheckService(new SharedRedisConnection(unreachable), FailurePolicy.FAIL_CLOSED, registry);
 
         service.check(valid());
 

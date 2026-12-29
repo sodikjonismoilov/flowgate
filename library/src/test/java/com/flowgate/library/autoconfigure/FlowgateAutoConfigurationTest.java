@@ -1,5 +1,6 @@
 package com.flowgate.library.autoconfigure;
 
+import com.flowgate.core.redis.SharedRedisConnection;
 import com.flowgate.library.aspect.RateLimitAspect;
 import io.lettuce.core.ClientOptions;
 import io.lettuce.core.RedisClient;
@@ -33,6 +34,7 @@ class FlowgateAutoConfigurationTest {
     void registersRedisClientAspectAndFallbackMeterRegistry() {
         runner.run(ctx -> {
             assertThat(ctx).hasSingleBean(RedisClient.class);
+            assertThat(ctx).hasSingleBean(SharedRedisConnection.class);
             assertThat(ctx).hasSingleBean(RateLimitAspect.class);
             assertThat(ctx).hasSingleBean(MeterRegistry.class);
             assertThat(ctx.getBean(MeterRegistry.class)).isInstanceOf(SimpleMeterRegistry.class);

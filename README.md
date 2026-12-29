@@ -81,7 +81,7 @@ POST /check
 → { "allowed": true, "remaining": 73, "retryAfterMillis": 0 }
 ```
 
-The same call over gRPC is `RateLimitService/Check`. Both transports decode into the same
+The same call over gRPC is `flowgate.v1.RateLimitService/CheckRateLimit`. Both transports decode into the same
 `RateLimitCheckRequest` and delegate to the same `RateLimitCheckService` — there is exactly
 one enforcement path, so the two transports cannot drift apart.
 
@@ -269,7 +269,7 @@ public RateLimitResult tryAcquire(String key, int tokens) {
     } catch (RedisException e) {
         log.warn("Rate limiter backend unreachable for key={}, applying {} policy", key, policy, e);
         return switch (policy) {
-            case FAIL_OPEN   -> RateLimitResult.allowed(config.limit(), config.limit(), ...);
+            case FAIL_OPEN   -> RateLimitResult.failedOpen(config.limit(), ...);
             case FAIL_CLOSED -> RateLimitResult.rejected(config.limit(), ..., Duration.ofSeconds(1));
         };
     }
@@ -296,7 +296,9 @@ The general lesson: **a decorator that handles failures from an object it did no
 has a hole exactly the size of that object's constructor.** Both call sites —
 [`RateLimitAspect`](library/src/main/java/com/flowgate/library/aspect/RateLimitAspect.java)
 and [`RateLimitCheckService`](service/src/main/java/com/flowgate/service/ratelimit/RateLimitCheckService.java)
-— pass a `Supplier`, not an instance.
+— pass a `Supplier`, not an instance. (Since v1.0.1 that supplier asks for the shared
+connection, which is opened on first use, so the same rule applies: connecting happens
+inside the `try`.)
 
 Default policy is **`FAIL_OPEN`**, overridable via `flowgate.failure-policy`. For an AI gateway
 that is the right default: a rate limiter outage should not become a total outage. Flip it to
@@ -310,7 +312,7 @@ The service exposes Micrometer metrics at `/actuator/prometheus`:
 
 | Metric | Type | Tags | What it tells you |
 |---|---|---|---|
-| `flowgate_requests_total` | counter | `algorithm`, `outcome` | allowed vs denied rate — your 429 rate |
+| `flowgate_requests_total` | counter | `algorithm`, `outcome` | `allowed`, `denied` (your 429 rate), or `fail_open`: let through uncounted because Redis was unreachable |
 | `flowgate_check_duration_seconds` | timer | `algorithm` | how long the limiter itself costs |
 
 Both the annotation path (`RateLimitAspect`) and the service path (`RateLimitCheckService`)
@@ -576,8 +578,10 @@ let you get wrong.
 | Clock source | **Passed into the Lua script** | Keeps scripts deterministic (replication-safe) and lets tests drive time explicitly. |
 | Key lifetime | **`PEXPIRE` = 2× window on every write** | Rate limit keys are unbounded cardinality; without TTL, Redis memory grows with every caller ever seen. |
 | Failure policy | **`FAIL_OPEN` by default**, configurable | A rate limiter outage shouldn't become a total outage. Flip to `FAIL_CLOSED` when the protected resource is costlier than the traffic. |
-| Delegate construction | **Lazy `Supplier`** | Redis limiters connect in their constructor; eager construction bypasses the failure policy entirely. See the callout above. |
-| Limiter caching | **`ConcurrentHashMap` keyed on `algorithm:limit:window`** | One limiter instance (and one Lua script cache entry) per distinct annotation config, not per request. |
+| Delegate construction | **Lazy `Supplier`** | Building a Redis limiter needs an open connection; eager construction bypasses the failure policy entirely. See the callout above. |
+| Limiter caching | **`ConcurrentHashMap` keyed on `algorithm:limit:window`** | One limiter instance per distinct annotation config, not per request. |
+| Redis connections | **One, shared by all rules** | Lettuce connections are thread-safe and the limiters only send `EVAL`. `/check` callers choose the limit and window, so a connection per rule would let any caller open them without bound. |
+| Redis key | **`flowgate:algorithm:limit:windowMs:key`** (plus burst for token buckets) | Two rules on the same key keep separate counters instead of overwriting each other's. |
 | Transport | **gRPC primary, REST fallback** | gRPC for the sub-millisecond internal hot path; REST so nothing is locked out. Both funnel into one `RateLimitCheckService` so they cannot diverge. |
 | Log format | **JSON via `logstash-logback-encoder`**, profile-gated | MDC becomes queryable fields. Plain text locally, JSON in containers. |
 

@@ -40,6 +40,10 @@ public class SlidingWindowLogRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitResult tryAcquire(String key, int tokens) {
+        if (tokens > config.capacity()) {
+            return RateLimitResult.exceedsCapacity(config.limit());
+        }
+
         long now = clock.nanoTime();
         long windowNanos = config.window().toNanos();
         long cutoff = now - windowNanos;
